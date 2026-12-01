@@ -22,6 +22,12 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
 
   const [spatial, setSpatial] = useState<SpatialForecastResult | null>(null);
 
+  // True only when real hardware telemetry exists in Supabase (not Lovable's mock fallback)
+  const hasLiveSensor = Boolean(status.latest) && telemetry.length > 0;
+  const baselineCm = status.node.baseline_depth_cm;
+  const currentLevelCm = hasLiveSensor ? status.waterLevelCm : 0;
+  const currentLevelM = currentLevelCm / 100;
+
   useEffect(() => {
     let cancelled = false;
 
@@ -43,12 +49,12 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
             localRainMax3Pct: rain?.maxNext3 ?? 0,
             noahStatus: "NORMAL",
             pagasaSignal: 0,
-            localSensorDepthM: Math.max(0, status.waterLevelCm / 100),
+            localSensorDepthM: currentLevelM,
           },
         });
         if (!cancelled) setSpatial(res);
       } catch {
-        // Fallback to raw status if offline
+        // Fallback if offline
       }
     }
 
@@ -61,34 +67,40 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
     status.node.location_name,
     status.node.latitude,
     status.node.longitude,
-    status.waterLevelCm,
+    currentLevelM,
     getBuntunFn,
     evaluateSpatialFn,
   ]);
-
-  const baseline = status.node.baseline_depth_cm;
-  const currentLevel = status.waterLevelCm;
 
   // Recalibrate +6h forecast curve using Buntun elevation delta (ΔH)
   const calibrated = useMemo(() => {
     if (!spatial) {
       return {
-        forecasts: status.forecasts,
-        peakCm: status.peakForecastCm,
-        forecastRisk: status.forecastRisk,
+        forecasts: Array.from(
+          { length: 6 },
+          (_, i) =>
+            ({
+              node_id: status.node.node_id,
+              target_forecast_timestamp: new Date(Date.now() + (i + 1) * 3600_000).toISOString(),
+              predicted_water_distance_cm: baselineCm - currentLevelCm,
+              confidence_percentage: 92 - i * 2,
+            }) as ForecastPoint,
+        ),
+        peakM: currentLevelM,
+        forecastRisk: "safe" as RiskLevel,
       };
     }
 
-    // River overtopping height in cm (0 if river stays below street elevation)
-    const riverOvertopCm = spatial.deltaHM < 0 ? Math.abs(spatial.deltaHM) * 100 : 0;
-    // Minor local rain ponding contribution if river hasn't breached street elevation
-    const localPondingCm =
-      riverOvertopCm > 0 ? 0 : spatial.streetRiskLevel === "WARNING" ? 12 : 0;
+    // River overtopping height in meters (0 if river stays below street elevation)
+    const riverOvertopM = spatial.deltaHM < 0 ? Math.abs(spatial.deltaHM) : 0;
+    const localPondingM =
+      riverOvertopM > 0 ? 0 : spatial.streetRiskLevel === "WARNING" ? 0.12 : 0;
 
-    const target6hLevelCm = Math.min(
-      baseline,
-      Math.max(0, currentLevel + riverOvertopCm + localPondingCm),
+    const target6hLevelM = Math.min(
+      baselineCm / 100,
+      Math.max(0, currentLevelM + riverOvertopM + localPondingM),
     );
+    const target6hLevelCm = target6hLevelM * 100;
 
     const baseList: ForecastPoint[] =
       status.forecasts.length > 0
@@ -99,28 +111,26 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
               ({
                 node_id: status.node.node_id,
                 target_forecast_timestamp: new Date(Date.now() + (i + 1) * 3600_000).toISOString(),
-                predicted_water_distance_cm: baseline - currentLevel,
+                predicted_water_distance_cm: baselineCm - currentLevelCm,
                 confidence_percentage: 92 - i * 2,
               }) as ForecastPoint,
           );
 
     const adjustedForecasts = baseList.map((f, idx) => {
       const progress = (idx + 1) / baseList.length;
-      // Smooth hydraulic rise curve toward target 6h level
       const projectedLevelCm =
-        currentLevel + (target6hLevelCm - currentLevel) * Math.pow(progress, 1.15);
+        currentLevelCm + (target6hLevelCm - currentLevelCm) * Math.pow(progress, 1.15);
       return {
         ...f,
-        predicted_water_distance_cm: Math.max(0, baseline - projectedLevelCm),
+        predicted_water_distance_cm: Math.max(0, baselineCm - projectedLevelCm),
       };
     });
 
-    const peakCm = Number(
-      Math.max(
-        currentLevel,
-        ...adjustedForecasts.map((f) => baseline - f.predicted_water_distance_cm),
-      ).toFixed(1),
+    const peakCm = Math.max(
+      currentLevelCm,
+      ...adjustedForecasts.map((f) => baselineCm - f.predicted_water_distance_cm),
     );
+    const peakM = Number((peakCm / 100).toFixed(2));
 
     const forecastRisk: RiskLevel =
       spatial.streetRiskLevel === "CRITICAL"
@@ -129,17 +139,34 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           ? "warn"
           : "safe";
 
-    return { forecasts: adjustedForecasts, peakCm, forecastRisk };
-  }, [spatial, status, baseline, currentLevel]);
+    return { forecasts: adjustedForecasts, peakM, forecastRisk };
+  }, [spatial, status, baselineCm, currentLevelCm, currentLevelM]);
 
-  const delta = calibrated.peakCm - currentLevel;
+  const deltaM = Number((calibrated.peakM - currentLevelM).toFixed(2));
+  const currentRisk: RiskLevel = hasLiveSensor ? status.risk : "safe";
+
+  // Pass flat 0-level telemetry to chart when no live hardware is attached yet
+  const effectiveTelemetry: TelemetryPoint[] = hasLiveSensor
+    ? telemetry
+    : Array.from(
+        { length: 12 },
+        (_, i) =>
+          ({
+            node_id: status.node.node_id,
+            timestamp: new Date(Date.now() - (11 - i) * 2 * 3600_000).toISOString(),
+            water_distance_cm: baselineCm,
+            battery_voltage: 0,
+          }) as TelemetryPoint,
+      );
 
   const statusWithSeries = {
     ...status,
+    waterLevelCm: currentLevelCm,
+    risk: currentRisk,
     forecasts: calibrated.forecasts,
-    peakForecastCm: calibrated.peakCm,
+    peakForecastCm: calibrated.peakM * 100,
     forecastRisk: calibrated.forecastRisk,
-    _telemetry: telemetry,
+    _telemetry: effectiveTelemetry,
   } as NodeStatus;
 
   return (
@@ -185,15 +212,19 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
       <div className="grid grid-cols-2 gap-3 p-5">
         <Stat
           label="Now"
-          value={`${currentLevel} cm`}
-          sub={riskLabel[status.risk]}
-          color={riskColor[status.risk]}
+          value={`${currentLevelM.toFixed(2)} m`}
+          sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Awaiting sensor"}
+          color={riskColor[currentRisk]}
         />
         <Stat
           label="Peak +6h"
-          value={`${calibrated.peakCm} cm`}
-          sub={`${delta >= 0 ? "+" : ""}${delta.toFixed(1)} cm`}
-          color={riskColor[calibrated.forecastRisk]}
+          value={`${calibrated.peakM.toFixed(2)} m`}
+          sub={`${deltaM >= 0 ? "+" : ""}${deltaM.toFixed(2)} m${deltaM === 0 ? " · Stable" : ""}`}
+          color={
+            deltaM <= 0 && calibrated.forecastRisk !== "critical"
+              ? "var(--color-risk-safe)"
+              : riskColor[calibrated.forecastRisk]
+          }
         />
       </div>
 
@@ -213,7 +244,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         <h3 className="text-sm font-medium">Hourly forecast</h3>
         <div className="panel-elevated divide-y divide-border">
           {calibrated.forecasts.map((f) => {
-            const level = baseline - f.predicted_water_distance_cm;
+            const levelM = Math.max(0, (baselineCm - f.predicted_water_distance_cm) / 100);
             const t = new Date(f.target_forecast_timestamp);
             const hoursAhead = Math.round(
               (t.getTime() - Date.now()) / (60 * 60_000),
@@ -232,7 +263,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
                   </span>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="font-mono text-sm">{level.toFixed(1)} cm</span>
+                  <span className="font-mono text-sm">{levelM.toFixed(2)} m</span>
                   <span className="font-mono text-[10px] text-muted-foreground">
                     {f.confidence_percentage}% conf
                   </span>
@@ -248,13 +279,13 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           <BatteryIcon voltage={status.latest?.battery_voltage ?? 0} />
           <div className="font-mono text-xs">
             <div className="text-foreground">
-              {status.latest?.battery_voltage?.toFixed(2) ?? "—"} V
+              {status.latest?.battery_voltage ? `${status.latest.battery_voltage.toFixed(2)} V` : "Offline"}
             </div>
             <div className="text-[10px] text-muted-foreground">Node battery</div>
           </div>
         </div>
         <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Baseline {baseline} cm
+          Baseline {(baselineCm / 100).toFixed(2)} m
         </div>
       </footer>
     </aside>
@@ -280,7 +311,7 @@ function BatteryIcon({ voltage }: { voltage: number }) {
   const pct = Math.max(0, Math.min(1, (voltage - 3.3) / (4.2 - 3.3)));
   const color = pct > 0.5 ? "var(--color-risk-safe)" : pct > 0.2 ? "var(--color-risk-warn)" : "var(--color-risk-critical)";
   return (
-    <div className="flex h-4 w-8 items-center rounded-sm border border-border p-[2px]">
+    <div className="flex h-4 w-8 items-center rounded-sm border border-border p-0.5">
       <div className="h-full rounded-[1px]" style={{ width: `${pct * 100}%`, background: color }} />
     </div>
   );
