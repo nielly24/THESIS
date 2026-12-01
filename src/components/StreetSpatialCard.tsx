@@ -140,7 +140,7 @@ export function StreetSpatialCard({
       {result && (
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
           {/* LEFT: Visual Buntun River Gauge + Street Outfall Cross-Section Chart */}
-          <BuntunVisualChart result={result} buntunSource={buntun?.source ?? "BASEFLOW-FALLBACK"} />
+          <BuntunVisualChart result={result} buntun={buntun} />
 
           {/* RIGHT: Plain-English Key Numbers + Tactical Briefing */}
           <div className="flex flex-col justify-between gap-3">
@@ -230,10 +230,10 @@ export function StreetSpatialCard({
 
 function BuntunVisualChart({
   result,
-  buntunSource,
+  buntun,
 }: {
   result: SpatialForecastResult;
-  buntunSource: string;
+  buntun: BuntunLiveResult | null;
 }) {
   // Scale Buntun Station 11 gauge from 0m to 15m (Critical is 13.0m)
   const MAX_GAUGE_M = 15;
@@ -243,16 +243,24 @@ function BuntunVisualChart({
   const maxAsl = Math.max(result.eStreetNodeM, result.eRiverProjectedM, 25);
   const aslPct = (m: number) => Math.min(100, Math.max(4, (m / maxAsl) * 100));
 
+  const source = buntun?.source ?? "BASEFLOW-FALLBACK";
+  const sourceBadge =
+    source === "PAGASA-CRBFFWC"
+      ? "LIVE CRBFFWC"
+      : source === "OPEN-METEO-GLOFAS"
+        ? `GLOFAS MODEL${buntun?.dischargeM3s ? ` · ${buntun.dischargeM3s.toLocaleString()} m³/s` : ""}`
+        : "BASE FLOW DATUM";
+
   return (
     <div className="panel-elevated flex flex-col justify-between gap-4 p-4">
       {/* Chart 1: Buntun Bridge Station 11 Water Level vs PAGASA Thresholds */}
       <div>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold">
             Buntun Bridge Stage (PAGASA Station 11)
           </span>
           <span className="font-mono text-[10px] text-muted-foreground">
-            {buntunSource === "PAGASA-CRBFFWC" ? "LIVE CRBFFWC" : "BASE FLOW DATUM"}
+            {sourceBadge}
           </span>
         </div>
 

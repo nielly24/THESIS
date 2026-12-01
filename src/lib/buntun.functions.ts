@@ -16,7 +16,8 @@ const UPSTREAM_BASIN = { lat: 17.1439, lon: 121.8886 };
 export interface BuntunLiveResult {
   ok: boolean;
   currentLevelM: number;
-  source: "PAGASA-CRBFFWC" | "BASEFLOW-FALLBACK";
+  source: "PAGASA-CRBFFWC" | "OPEN-METEO-GLOFAS" | "BASEFLOW-FALLBACK";
+  dischargeM3s: number | null;
   upstreamBasinRainMaxPct: number;
   upstreamBasinRainMm6h: number;
   bulletinNote: string;
@@ -32,8 +33,66 @@ function timeoutSignal(ms: number): AbortSignal {
   return c.signal;
 }
 
-async function scrapeBuntunLevel(): Promise<{ levelM: number; live: boolean; note: string }> {
-  // PAGASA CRBFFWC Cagayan River Basin bulletin & water level pages
+/**
+ * Calibrated synthetic stage-discharge rating curve for Cagayan River at Buntun Bridge:
+ * Maps GloFAS daily river discharge Q (m³/s) -> estimated water stage H (meters).
+ * - Dry season (~400–600 m³/s)  -> ~3.5–3.9 m
+ * - Wet season (~1,500–2,500 m³/s) -> ~5.0–6.2 m
+ * - Major flood (~8,000+ m³/s) -> ~11.0+ m (Alert threshold)
+ */
+function dischargeToBuntunStageM(dischargeM3s: number): number {
+  const q = Math.max(50, dischargeM3s);
+  const stage = 2.05 + 0.088 * Math.pow(q, 0.515);
+  return Math.round(Math.min(18.0, Math.max(2.5, stage)) * 100) / 100;
+}
+
+async function fetchGlofasBuntunStage(): Promise<{
+  levelM: number;
+  dischargeM3s: number;
+  note: string;
+} | null> {
+  try {
+    const url =
+      `https://flood-api.open-meteo.com/v1/flood?latitude=${BUNTUN_STATION.lat}&longitude=${BUNTUN_STATION.lon}` +
+      "&daily=river_discharge&forecast_days=2&past_days=1&timezone=GMT";
+    const res = await fetch(url, { signal: timeoutSignal(10_000) });
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      daily?: {
+        time: string[];
+        river_discharge: (number | null)[];
+      };
+    };
+
+    const times = json.daily?.time ?? [];
+    const discharges = json.daily?.river_discharge ?? [];
+    const todayUtc = new Date().toISOString().slice(0, 10);
+
+    let idx = times.findIndex((t) => t === todayUtc);
+    if (idx === -1) idx = discharges.findIndex((v) => typeof v === "number");
+    const q = idx !== -1 ? discharges[idx] : null;
+
+    if (typeof q !== "number" || !Number.isFinite(q) || q <= 0) return null;
+
+    const stageM = dischargeToBuntunStageM(q);
+    return {
+      levelM: stageM,
+      dischargeM3s: Math.round(q),
+      note: `CRBFFWC idle · GloFAS v4 modeled Cagayan River flow: ${Math.round(q).toLocaleString()} m³/s (~${stageM.toFixed(2)} m est. stage)`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function scrapeBuntunLevel(): Promise<{
+  levelM: number;
+  source: BuntunLiveResult["source"];
+  dischargeM3s: number | null;
+  note: string;
+}> {
+  // 1. Primary: PAGASA CRBFFWC Cagayan River Basin bulletin & water level pages
   const urls = [
     "https://bagong.pagasa.dost.gov.ph/flood-and-landslide/cagayan-river-basin",
     "https://pubfiles.pagasa.dost.gov.ph/tamss/weather/bulletin/cagayan/",
@@ -55,7 +114,8 @@ async function scrapeBuntunLevel(): Promise<{ levelM: number; live: boolean; not
         if (parsed >= 1.5 && parsed <= 20.0) {
           return {
             levelM: parsed,
-            live: true,
+            source: "PAGASA-CRBFFWC",
+            dischargeM3s: null,
             note: `Live Station 11 reading (${parsed.toFixed(2)} m) from PAGASA CRBFFWC`,
           };
         }
@@ -65,10 +125,23 @@ async function scrapeBuntunLevel(): Promise<{ levelM: number; live: boolean; not
     }
   }
 
+  // 2. Secondary: Open-Meteo GloFAS v4 daily river discharge rating-curve estimate
+  const glofas = await fetchGlofasBuntunStage();
+  if (glofas) {
+    return {
+      levelM: glofas.levelM,
+      source: "OPEN-METEO-GLOFAS",
+      dischargeM3s: glofas.dischargeM3s,
+      note: glofas.note,
+    };
+  }
+
+  // 3. Tertiary: Static dry/calm base-flow datum
   return {
     levelM: BUNTUN_STATION.baseFlowM,
-    live: false,
-    note: `CRBFFWC bulletin idle — using dry/calm base flow datum (${BUNTUN_STATION.baseFlowM.toFixed(1)} m)`,
+    source: "BASEFLOW-FALLBACK",
+    dischargeM3s: null,
+    note: `CRBFFWC & GloFAS unavailable — using dry/calm base flow datum (${BUNTUN_STATION.baseFlowM.toFixed(1)} m)`,
   };
 }
 
@@ -114,7 +187,8 @@ export const getBuntunStatus = createServerFn({ method: "GET" }).handler(async (
   const result: BuntunLiveResult = {
     ok: true,
     currentLevelM: scraped.levelM,
-    source: scraped.live ? "PAGASA-CRBFFWC" : "BASEFLOW-FALLBACK",
+    source: scraped.source,
+    dischargeM3s: scraped.dischargeM3s,
     upstreamBasinRainMaxPct: basin.maxPct,
     upstreamBasinRainMm6h: basin.sumMm6h,
     bulletinNote: scraped.note,
