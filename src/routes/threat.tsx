@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
 import { StreetSpatialCard } from "@/components/StreetSpatialCard";
+import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { api } from "@/lib/api";
 import { getBuntunStatus, type BuntunLiveResult } from "@/lib/buntun.functions";
 import { getNoahStatus, type NoahLiveResult } from "@/lib/noah.functions";
@@ -58,6 +59,7 @@ function ThreatPage() {
   const getBuntunStatusFn = useServerFn(getBuntunStatus);
 
   const nodesQuery = useQuery({ queryKey: ["nodes"], queryFn: api.listNodes });
+  const { statuses } = useNodeStatuses();
 
   const [rain, setRain] = useState<Source<RainReading>>(idle);
   const [noah, setNoah] = useState<Source<NoahStatus>>(idle);
@@ -65,8 +67,15 @@ function ThreatPage() {
   const [signal, setSignal] = useState<Source<number>>(idle);
   const [pagasaLive, setPagasaLive] = useState<PagasaLiveResult | null>(null);
   const [buntunLive, setBuntunLive] = useState<BuntunLiveResult | null>(null);
-  const [depthM, setDepthM] = useState(0);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
+
+  // Pull peak live sensor depth (in meters) directly from Supabase telemetry
+  const activeStatuses = statuses.filter((s) => Boolean(s.latest));
+  const peakNode = activeStatuses.reduce<(typeof activeStatuses)[number] | null>(
+    (max, cur) => (!max || cur.waterLevelCm > max.waterLevelCm ? cur : max),
+    null,
+  );
+  const depthM = peakNode ? Number((peakNode.waterLevelCm / 100).toFixed(2)) : 0;
 
   const load = useCallback(() => {
     fetchOpenMeteoRain()
@@ -178,7 +187,7 @@ function ThreatPage() {
           sensorDepthM={depthM}
         />
 
-        {/* 2. SECONDARY: Compact Threat Gauge + ESP32 Ground-Truth Simulator */}
+        {/* 2. SECONDARY: Compact Threat Gauge + Live ESP32 Telemetry */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <ThreatGauge
             total={total}
@@ -186,7 +195,14 @@ function ThreatPage() {
             color={band.color}
             flash={band.flash}
           />
-          <HardwareCard depthM={depthM} onChange={setDepthM} score={breakdown.hardware} />
+          <HardwareCard
+            depthM={depthM}
+            score={breakdown.hardware}
+            nodeId={peakNode?.node.node_id ?? null}
+            locationName={peakNode?.node.location_name ?? null}
+            recordedAt={peakNode?.latest?.recorded_at ?? null}
+            batteryVoltage={peakNode?.latest?.battery_voltage ?? null}
+          />
         </div>
 
         {/* 3. SUPPORTING: External Feeds (NOAH, PAGASA, Open-Meteo) */}
@@ -293,21 +309,33 @@ function ThreatGauge({
 }
 
 /* ------------------------------------------------------------------ */
-/* Hardware ground-truth card                                          */
+/* Live Hardware Ground-Truth Card                                     */
 /* ------------------------------------------------------------------ */
 
 function HardwareCard({
   depthM,
-  onChange,
   score,
+  nodeId,
+  locationName,
+  recordedAt,
+  batteryVoltage,
 }: {
   depthM: number;
-  onChange: (v: number) => void;
   score: number;
+  nodeId: string | null;
+  locationName: string | null;
+  recordedAt: string | null;
+  batteryVoltage: number | null;
 }) {
+  const isLive = Boolean(nodeId);
+
   return (
     <div className="panel flex flex-col justify-between p-4">
-      <CardHeader title="ESP32 Street Depth Simulator" badge="Hardware · 40% Weight" weight="40%" />
+      <CardHeader
+        title="ESP32 Street Depth Telemetry"
+        badge={isLive ? `Live · ${nodeId}` : "Awaiting telemetry"}
+        weight="40%"
+      />
       <div className="mt-3 flex items-end justify-between">
         <div className="font-mono text-3xl font-semibold tracking-tight">
           {depthM.toFixed(2)}
@@ -320,26 +348,27 @@ function HardwareCard({
           </div>
         </div>
       </div>
-      <div className="my-3">
-        <input
-          type="range"
-          min={0}
-          max={2.5}
-          step={0.05}
-          value={depthM}
-          onChange={(e) => onChange(parseFloat(e.target.value))}
-          aria-label="Simulated ESP32 water depth"
-          className="w-full cursor-pointer"
-          style={{ accentColor: "var(--color-primary)" }}
-        />
-        <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
-          <span>0.0 m (Dry)</span>
-          <span>2.0 m (Full Score)</span>
-          <span>2.5 m</span>
+
+      <div className="my-3 grid grid-cols-2 gap-2 rounded-md border border-border bg-panel-elevated/50 p-3 font-mono text-xs">
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Active Node</div>
+          <div className="mt-0.5 truncate text-foreground">
+            {isLive ? `${nodeId}${locationName ? ` · ${locationName}` : ""}` : "No packets yet"}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Last Packet</div>
+          <div className="mt-0.5 text-foreground">
+            {recordedAt
+              ? new Date(recordedAt).toLocaleTimeString("en-PH", { hour12: false })
+              : "—"}
+            {batteryVoltage ? ` · ${batteryVoltage.toFixed(2)}V` : ""}
+          </div>
         </div>
       </div>
+
       <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-        Drag the slider to test live ultrasonic water-level readings from the street sensor—both the Threat Gauge and the Street Spatial Analysis recalculate immediately.
+        Streaming live ultrasonic depth readings from Supabase gateway ingestion — both the Threat Gauge and Street Spatial Analysis update automatically on each incoming packet.
       </p>
     </div>
   );
