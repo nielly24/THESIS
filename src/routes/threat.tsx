@@ -75,13 +75,10 @@ function ThreatPage() {
         setRain((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })),
       );
 
-    // Live PAGASA CRBFFWC Buntun Station 11 level + upstream watershed rain
     getBuntunStatusFn()
       .then((live: BuntunLiveResult) => setBuntunLive(live))
       .catch(() => null);
 
-    // Live PAGASA General Flood Advisory scan first; the deterministic mock is
-    // only a fallback when the live chain (panel -> CAP feed) fails.
     getNoahStatusFn()
       .then((live: NoahLiveResult) => {
         setNoahLive(live);
@@ -101,8 +98,6 @@ function ThreatPage() {
           ),
       );
 
-    // Live PAGASA bulletin first; the deterministic mock is only a fallback
-    // when the live chain (pubfiles index -> parser) fails.
     getPagasaSignalFn()
       .then((live: PagasaLiveResult) => {
         setPagasaLive(live);
@@ -150,7 +145,7 @@ function ThreatPage() {
           <div>
             <h1 className="text-lg font-semibold tracking-tight">Flood Threat Index — Tuguegarao City</h1>
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-              Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40%
+              Spatial Hydraulics · Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40%
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -173,25 +168,7 @@ function ThreatPage() {
           </div>
         </div>
 
-        {/* Hero: gauge + hardware */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-          <ThreatGauge
-            total={total}
-            label={band.label}
-            color={band.color}
-            flash={band.flash}
-          />
-          <HardwareCard depthM={depthM} onChange={setDepthM} score={breakdown.hardware} />
-        </div>
-
-        {/* API evidence row */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <NoahCard state={noah} score={breakdown.noah} live={noahLive} />
-          <PagasaCard state={signal} score={breakdown.pagasa} live={pagasaLive} />
-          <RainCard state={rain} score={breakdown.rain} />
-        </div>
-
-        {/* Street-level Buntun-to-Node spatial prediction */}
+        {/* 1. PRIMARY: Street-Level Buntun-to-Node Spatial Analysis & River Charts */}
         <StreetSpatialCard
           nodes={nodesQuery.data ?? []}
           buntun={buntunLive}
@@ -201,7 +178,25 @@ function ThreatPage() {
           sensorDepthM={depthM}
         />
 
-        {/* Breakdown */}
+        {/* 2. SECONDARY: Compact Threat Gauge + ESP32 Ground-Truth Simulator */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <ThreatGauge
+            total={total}
+            label={band.label}
+            color={band.color}
+            flash={band.flash}
+          />
+          <HardwareCard depthM={depthM} onChange={setDepthM} score={breakdown.hardware} />
+        </div>
+
+        {/* 3. SUPPORTING: External Feeds (NOAH, PAGASA, Open-Meteo) */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <NoahCard state={noah} score={breakdown.noah} live={noahLive} />
+          <PagasaCard state={signal} score={breakdown.pagasa} live={pagasaLive} />
+          <RainCard state={rain} score={breakdown.rain} />
+        </div>
+
+        {/* 4. Score Breakdown */}
         <BreakdownPanel breakdown={breakdown} />
       </div>
     </div>
@@ -209,7 +204,7 @@ function ThreatPage() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Threat gauge                                                        */
+/* Compact Threat Gauge                                                */
 /* ------------------------------------------------------------------ */
 
 const CX = 160;
@@ -239,19 +234,21 @@ function ThreatGauge({
   const needle = polar(angle, R - 26);
 
   return (
-    <div className="panel flex flex-col items-center p-6">
+    <div className="panel flex flex-col items-center justify-between p-4">
       <div className="flex w-full items-center justify-between">
-        <h2 className="text-sm font-semibold tracking-tight">Flood threat index</h2>
+        <h2 className="text-sm font-semibold tracking-tight">City-Wide Threat Index</h2>
         <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
           Weighted · 0–100
         </span>
       </div>
-      <svg viewBox="0 0 320 200" className="mt-2 w-full max-w-[440px]" role="img" aria-label={`Threat index ${total} percent, ${label}`}>
-        {/* baseline */}
+      <svg
+        viewBox="0 0 320 190"
+        className="my-1 w-full max-w-[270px]"
+        role="img"
+        aria-label={`Threat index ${total} percent, ${label}`}
+      >
         <line x1={CX - R - 14} y1={CY} x2={CX + R + 14} y2={CY} stroke="var(--color-grid-line)" strokeWidth={1} />
-        {/* track */}
         <path d={arcPath} fill="none" stroke="var(--color-grid-line)" strokeWidth={16} strokeLinecap="round" />
-        {/* progress */}
         <path
           d={arcPath}
           fill="none"
@@ -261,7 +258,6 @@ function ThreatGauge({
           strokeDasharray={`${(total / 100) * ARC_LEN} ${ARC_LEN}`}
           className={flash ? "siren-flash" : undefined}
         />
-        {/* ticks */}
         {TICKS.map((v) => {
           const a = 180 - (v / 100) * 180;
           const o = polar(a, R + 8);
@@ -276,19 +272,17 @@ function ThreatGauge({
             </g>
           );
         })}
-        {/* needle */}
         <line x1={CX} y1={CY} x2={needle.x} y2={needle.y} stroke="var(--color-foreground)" strokeWidth={3} strokeLinecap="round" />
         <circle cx={CX} cy={CY} r={7} fill="var(--color-panel-elevated)" stroke="var(--color-border)" strokeWidth={1.5} />
-        {/* value */}
-        <text x={CX} y={CY - 46} textAnchor="middle" fill="var(--color-foreground)" style={{ fontSize: 46, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+        <text x={CX} y={CY - 46} textAnchor="middle" fill="var(--color-foreground)" style={{ fontSize: 44, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
           {total}
-          <tspan style={{ fontSize: 20, fill: "var(--color-muted-foreground)" }}>%</tspan>
+          <tspan style={{ fontSize: 18, fill: "var(--color-muted-foreground)" }}>%</tspan>
         </text>
-        <text x={CX} y={CY - 18} textAnchor="middle" fill={color} style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.25em", fontFamily: "var(--font-mono)" }}>
+        <text x={CX} y={CY - 18} textAnchor="middle" fill={color} style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.25em", fontFamily: "var(--font-mono)" }}>
           {label}
         </text>
       </svg>
-      <div className="grid w-full grid-cols-4 gap-2 border-t border-border pt-4 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+      <div className="grid w-full grid-cols-4 gap-2 border-t border-border pt-3 text-center font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
         <span style={{ color: "var(--color-risk-safe)" }}>0–30 Low</span>
         <span style={{ color: "var(--color-risk-watch)" }}>31–70 Elevated</span>
         <span style={{ color: "var(--color-risk-danger)" }}>71–99 High</span>
@@ -312,40 +306,40 @@ function HardwareCard({
   score: number;
 }) {
   return (
-    <div className="panel flex flex-col p-5">
-      <CardHeader title="Hardware ground truth" badge="ESP32 · Simulated" weight="40%" />
-      <div className="mt-5 flex items-end justify-between">
-        <div className="font-mono text-4xl font-semibold tracking-tight">
+    <div className="panel flex flex-col justify-between p-4">
+      <CardHeader title="ESP32 Street Depth Simulator" badge="Hardware · 40% Weight" weight="40%" />
+      <div className="mt-3 flex items-end justify-between">
+        <div className="font-mono text-3xl font-semibold tracking-tight">
           {depthM.toFixed(2)}
-          <span className="ml-1 text-base text-muted-foreground">m</span>
+          <span className="ml-1 text-sm text-muted-foreground">m</span>
         </div>
         <div className="text-right">
-          <div className="font-mono text-xl font-semibold" style={{ color: "var(--color-primary)" }}>
+          <div className="font-mono text-lg font-semibold" style={{ color: "var(--color-primary)" }}>
             {Math.round(score)}
-            <span className="text-xs text-muted-foreground"> / 40</span>
+            <span className="text-xs text-muted-foreground"> / 40 pts</span>
           </div>
-          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Score</div>
         </div>
       </div>
-      <input
-        type="range"
-        min={0}
-        max={2.5}
-        step={0.05}
-        value={depthM}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        aria-label="Simulated ESP32 water depth"
-        className="mt-5 w-full cursor-pointer"
-        style={{ accentColor: "var(--color-primary)" }}
-      />
-      <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
-        <span>0.0 m</span>
-        <span>2.0 m · full score</span>
-        <span>2.5 m</span>
+      <div className="my-3">
+        <input
+          type="range"
+          min={0}
+          max={2.5}
+          step={0.05}
+          value={depthM}
+          onChange={(e) => onChange(parseFloat(e.target.value))}
+          aria-label="Simulated ESP32 water depth"
+          className="w-full cursor-pointer"
+          style={{ accentColor: "var(--color-primary)" }}
+        />
+        <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
+          <span>0.0 m (Dry)</span>
+          <span>2.0 m (Full Score)</span>
+          <span>2.5 m</span>
+        </div>
       </div>
-      <p className="mt-auto pt-4 text-xs leading-relaxed text-muted-foreground">
-        Stand-in for the Heltec ESP32 ultrasonic water-level sensor. Move the slider to inject a live
-        depth reading — the threat index and gauge recompute instantly. Full weight is reached at 2.0 m.
+      <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
+        Drag the slider to test live ultrasonic water-level readings from the street sensor—both the Threat Gauge and the Street Spatial Analysis recalculate immediately.
       </p>
     </div>
   );
