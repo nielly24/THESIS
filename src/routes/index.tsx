@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { AppShell } from "@/components/AppShell";
-
 import { NodePanel } from "@/components/NodePanel";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { riskColor, riskLabel } from "@/lib/risk";
@@ -23,19 +22,41 @@ function DashboardPage() {
   const { statuses, telemetryByNode, isLoading } = useNodeStatuses();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
-  const selected = statuses.find((s) => s.node.node_id === selectedId) ?? null;
-  const critical = statuses.filter((s) => s.forecastRisk === "critical" || s.forecastRisk === "danger");
+  // Normalize uncalibrated mock peaks when a node has no live hardware packets yet
+  const calibratedStatuses = statuses.map((s) => {
+    const hasLive = Boolean(s.latest) && (telemetryByNode[s.node.node_id]?.length ?? 0) > 0;
+    const currentCm = hasLive ? s.waterLevelCm : 0;
+    const peakCm = hasLive ? Math.max(currentCm, s.peakForecastCm) : 0;
+    return {
+      ...s,
+      waterLevelCm: currentCm,
+      peakForecastCm: peakCm,
+      risk: hasLive ? s.risk : ("safe" as const),
+      forecastRisk: hasLive ? s.forecastRisk : ("safe" as const),
+    };
+  });
+
+  const selected = calibratedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
+  const critical = calibratedStatuses.filter(
+    (s) => s.forecastRisk === "critical" || s.forecastRisk === "danger",
+  );
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-6 py-5">
       {/* Fleet summary */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <SummaryCard label="Active nodes" value={statuses.length.toString()} sub="Reporting" />
+        <SummaryCard
+          label="Active nodes"
+          value={calibratedStatuses.length.toString()}
+          sub="Reporting"
+        />
         <SummaryCard
           label="Under watch"
-          value={statuses.filter((s) => s.risk !== "safe").length.toString()}
+          value={calibratedStatuses.filter((s) => s.risk !== "safe").length.toString()}
           sub="Elevated water level"
           accent="var(--color-risk-watch)"
         />
@@ -48,7 +69,7 @@ function DashboardPage() {
         <SummaryCard
           label="Last forecast"
           value="just now"
-          sub="ML pipeline · hourly"
+          sub="DEM + Open-Meteo · hourly"
           accent="var(--color-primary)"
         />
       </div>
@@ -62,7 +83,7 @@ function DashboardPage() {
                 <MapFallback />
               ) : (
                 <FloodMap
-                  statuses={statuses}
+                  statuses={calibratedStatuses}
                   selectedId={selectedId}
                   onSelect={setSelectedId}
                 />
@@ -83,7 +104,7 @@ function DashboardPage() {
               onClose={() => setSelectedId(null)}
             />
           ) : (
-            <EmptyPanel statuses={statuses} onSelect={setSelectedId} />
+            <EmptyPanel statuses={calibratedStatuses} onSelect={setSelectedId} />
           )}
         </div>
       </div>
@@ -108,7 +129,7 @@ function DashboardPage() {
             </tr>
           </thead>
           <tbody>
-            {statuses.map((s) => (
+            {calibratedStatuses.map((s) => (
               <tr
                 key={s.node.node_id}
                 className={`cursor-pointer border-t border-border transition-colors hover:bg-panel-elevated/70 ${
@@ -118,8 +139,8 @@ function DashboardPage() {
               >
                 <td className="px-4 py-2.5 font-mono text-xs">{s.node.node_id}</td>
                 <td className="px-4 py-2.5">{s.node.location_name}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{s.waterLevelCm}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{s.peakForecastCm}</td>
+                <td className="px-4 py-2.5 text-right font-mono">{s.waterLevelCm.toFixed(1)}</td>
+                <td className="px-4 py-2.5 text-right font-mono">{s.peakForecastCm.toFixed(1)}</td>
                 <td className="px-4 py-2.5">
                   <RiskPill risk={s.risk} />
                 </td>
@@ -151,7 +172,17 @@ function RiskPill({ risk, dashed }: { risk: keyof typeof riskColor; dashed?: boo
   );
 }
 
-function SummaryCard({ label, value, sub, accent }: { label: string; value: string; sub: string; accent?: string }) {
+function SummaryCard({
+  label,
+  value,
+  sub,
+  accent,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  accent?: string;
+}) {
   return (
     <div className="panel p-4">
       <div className="flex items-center gap-2">
@@ -214,7 +245,7 @@ function EmptyPanel({
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Click any marker on the map or a row in the fleet table to open its
-        24-hour trend and 6-hour ML forecast.
+        24-hour trend and 6-hour DEM forecast.
       </p>
 
       {highest && (
@@ -229,7 +260,7 @@ function EmptyPanel({
             <div className="mt-1 flex items-baseline justify-between gap-2">
               <div className="text-base font-semibold">{highest.node.location_name}</div>
               <div className="font-mono text-sm" style={{ color: riskColor[highest.forecastRisk] }}>
-                {highest.peakForecastCm} cm
+                {highest.peakForecastCm.toFixed(1)} cm
               </div>
             </div>
             <div className="mt-2">
@@ -245,8 +276,7 @@ function EmptyPanel({
         </div>
         <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
           Gateway ingests LoRa telemetry → backend merges 24h history with
-          Open-Meteo rainfall forecast → ML predicts 1-6h water levels →
-          dashboard streams updates over WebSocket.
+          Open-Meteo &amp; DEM elevation → dashboard streams live updates.
         </div>
       </div>
     </div>
