@@ -1,4 +1,12 @@
-import type { NodeStatus, TelemetryPoint } from "@/lib/types";
+import { useEffect, useMemo, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { getBuntunStatus } from "@/lib/buntun.functions";
+import {
+  evaluateStreetNodeSpatial,
+  type SpatialForecastResult,
+} from "@/lib/spatial.functions";
+import { fetchOpenMeteoRain } from "@/lib/threat";
+import type { ForecastPoint, NodeStatus, RiskLevel, TelemetryPoint } from "@/lib/types";
 import { riskColor, riskLabel } from "@/lib/risk";
 import { ForecastChart } from "./ForecastChart";
 
@@ -9,13 +17,130 @@ interface Props {
 }
 
 export function NodePanel({ status, telemetry, onClose }: Props) {
+  const getBuntunFn = useServerFn(getBuntunStatus);
+  const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
+
+  const [spatial, setSpatial] = useState<SpatialForecastResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function computeElevationForecast() {
+      try {
+        const [buntun, rain] = await Promise.all([
+          getBuntunFn(),
+          fetchOpenMeteoRain().catch(() => null),
+        ]);
+        const res = await evaluateSpatialFn({
+          data: {
+            nodeId: status.node.node_id,
+            nodeName: status.node.location_name,
+            nodeLat: status.node.latitude,
+            nodeLon: status.node.longitude,
+            buntunCurrentM: buntun?.currentLevelM ?? 3.8,
+            upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
+            upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
+            localRainMax3Pct: rain?.maxNext3 ?? 0,
+            noahStatus: "NORMAL",
+            pagasaSignal: 0,
+            localSensorDepthM: Math.max(0, status.waterLevelCm / 100),
+          },
+        });
+        if (!cancelled) setSpatial(res);
+      } catch {
+        // Fallback to raw status if offline
+      }
+    }
+
+    computeElevationForecast();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    status.node.node_id,
+    status.node.location_name,
+    status.node.latitude,
+    status.node.longitude,
+    status.waterLevelCm,
+    getBuntunFn,
+    evaluateSpatialFn,
+  ]);
+
   const baseline = status.node.baseline_depth_cm;
   const currentLevel = status.waterLevelCm;
-  const peak = status.peakForecastCm;
-  const delta = peak - currentLevel;
 
-  // Attach telemetry to status for the chart (kept as a local shape trick)
-  const statusWithSeries = { ...status, _telemetry: telemetry } as NodeStatus;
+  // Recalibrate +6h forecast curve using Buntun elevation delta (ΔH)
+  const calibrated = useMemo(() => {
+    if (!spatial) {
+      return {
+        forecasts: status.forecasts,
+        peakCm: status.peakForecastCm,
+        forecastRisk: status.forecastRisk,
+      };
+    }
+
+    // River overtopping height in cm (0 if river stays below street elevation)
+    const riverOvertopCm = spatial.deltaHM < 0 ? Math.abs(spatial.deltaHM) * 100 : 0;
+    // Minor local rain ponding contribution if river hasn't breached street elevation
+    const localPondingCm =
+      riverOvertopCm > 0 ? 0 : spatial.streetRiskLevel === "WARNING" ? 12 : 0;
+
+    const target6hLevelCm = Math.min(
+      baseline,
+      Math.max(0, currentLevel + riverOvertopCm + localPondingCm),
+    );
+
+    const baseList: ForecastPoint[] =
+      status.forecasts.length > 0
+        ? status.forecasts
+        : Array.from(
+            { length: 6 },
+            (_, i) =>
+              ({
+                node_id: status.node.node_id,
+                target_forecast_timestamp: new Date(Date.now() + (i + 1) * 3600_000).toISOString(),
+                predicted_water_distance_cm: baseline - currentLevel,
+                confidence_percentage: 92 - i * 2,
+              }) as ForecastPoint,
+          );
+
+    const adjustedForecasts = baseList.map((f, idx) => {
+      const progress = (idx + 1) / baseList.length;
+      // Smooth hydraulic rise curve toward target 6h level
+      const projectedLevelCm =
+        currentLevel + (target6hLevelCm - currentLevel) * Math.pow(progress, 1.15);
+      return {
+        ...f,
+        predicted_water_distance_cm: Math.max(0, baseline - projectedLevelCm),
+      };
+    });
+
+    const peakCm = Number(
+      Math.max(
+        currentLevel,
+        ...adjustedForecasts.map((f) => baseline - f.predicted_water_distance_cm),
+      ).toFixed(1),
+    );
+
+    const forecastRisk: RiskLevel =
+      spatial.streetRiskLevel === "CRITICAL"
+        ? "critical"
+        : spatial.streetRiskLevel === "WARNING"
+          ? "warn"
+          : "safe";
+
+    return { forecasts: adjustedForecasts, peakCm, forecastRisk };
+  }, [spatial, status, baseline, currentLevel]);
+
+  const delta = calibrated.peakCm - currentLevel;
+
+  const statusWithSeries = {
+    ...status,
+    forecasts: calibrated.forecasts,
+    peakForecastCm: calibrated.peakCm,
+    forecastRisk: calibrated.forecastRisk,
+    _telemetry: telemetry,
+  } as NodeStatus;
 
   return (
     <aside className="panel flex h-full w-full flex-col overflow-hidden">
@@ -28,6 +153,23 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           <div className="mt-0.5 font-mono text-xs text-muted-foreground">
             {status.node.latitude.toFixed(4)}, {status.node.longitude.toFixed(4)}
           </div>
+          {spatial && (
+            <div className="mt-1.5 inline-flex items-center gap-1.5 rounded border border-border bg-panel-elevated px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span>Elev {spatial.eStreetNodeM.toFixed(1)}m ASL</span>
+              <span>·</span>
+              <span
+                style={{
+                  color:
+                    spatial.deltaHM <= 0
+                      ? "var(--color-risk-critical)"
+                      : "var(--color-risk-safe)",
+                }}
+              >
+                Buffer {spatial.deltaHM >= 0 ? "+" : ""}
+                {spatial.deltaHM.toFixed(2)}m vs Buntun
+              </span>
+            </div>
+          )}
         </div>
         <button
           onClick={onClose}
@@ -49,9 +191,9 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         />
         <Stat
           label="Peak +6h"
-          value={`${peak} cm`}
+          value={`${calibrated.peakCm} cm`}
           sub={`${delta >= 0 ? "+" : ""}${delta.toFixed(1)} cm`}
-          color={riskColor[status.forecastRisk]}
+          color={riskColor[calibrated.forecastRisk]}
         />
       </div>
 
@@ -59,7 +201,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         <div className="mb-2 flex items-center justify-between">
           <h3 className="text-sm font-medium">Water level trend</h3>
           <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            24h actual · 6h forecast
+            24h actual · DEM +6h forecast
           </div>
         </div>
         <div className="panel-elevated p-3">
@@ -70,7 +212,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
       <div className="mt-5 space-y-2 px-5">
         <h3 className="text-sm font-medium">Hourly forecast</h3>
         <div className="panel-elevated divide-y divide-border">
-          {status.forecasts.map((f) => {
+          {calibrated.forecasts.map((f) => {
             const level = baseline - f.predicted_water_distance_cm;
             const t = new Date(f.target_forecast_timestamp);
             const hoursAhead = Math.round(
