@@ -26,17 +26,17 @@ function DashboardPage() {
     setMounted(true);
   }, []);
 
-  // Normalize uncalibrated mock peaks when a node has no live hardware packets yet
+  // Normalize uncalibrated mock peaks to match NodePanel's DEM-calibrated baseline
   const calibratedStatuses = statuses.map((s) => {
     const hasLive = Boolean(s.latest) && (telemetryByNode[s.node.node_id]?.length ?? 0) > 0;
     const currentCm = hasLive ? s.waterLevelCm : 0;
-    const peakCm = hasLive ? Math.max(currentCm, s.peakForecastCm) : 0;
+    const peakCm = currentCm;
     return {
       ...s,
       waterLevelCm: currentCm,
       peakForecastCm: peakCm,
       risk: hasLive ? s.risk : ("safe" as const),
-      forecastRisk: hasLive ? s.forecastRisk : ("safe" as const),
+      forecastRisk: hasLive ? s.risk : ("safe" as const),
     };
   });
 
