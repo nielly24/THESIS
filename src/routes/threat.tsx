@@ -1,0 +1,567 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useCallback, useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { AppShell } from "@/components/AppShell";
+import { StreetSpatialCard } from "@/components/StreetSpatialCard";
+import { api } from "@/lib/api";
+import { getBuntunStatus, type BuntunLiveResult } from "@/lib/buntun.functions";
+import { getNoahStatus, type NoahLiveResult } from "@/lib/noah.functions";
+import { getPagasaSignal, type PagasaLiveResult } from "@/lib/pagasa.functions";
+import { riskColor } from "@/lib/risk";
+import {
+  computeThreatIndex,
+  fetchNoahStatus,
+  fetchOpenMeteoRain,
+  fetchPagasaSignal,
+  SIREN_THRESHOLD,
+  threatBand,
+  type NoahStatus,
+  type RainReading,
+  type ThreatBreakdown,
+} from "@/lib/threat";
+
+export const Route = createFileRoute("/threat")({
+  head: () => ({
+    meta: [
+      { title: "HydroCast — Flood Threat Index" },
+      {
+        name: "description",
+        content:
+          "Live weighted flood threat index for Tuguegarao City: Open-Meteo rainfall, Project NOAH regional status, PAGASA typhoon signals, and local ESP32 water-level ground truth.",
+      },
+      { property: "og:title", content: "HydroCast — Flood Threat Index" },
+      {
+        property: "og:description",
+        content:
+          "Live weighted flood threat index for Tuguegarao City, combining Open-Meteo, Project NOAH, PAGASA and local ESP32 sensor data.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: ThreatPage,
+});
+
+interface Source<T> {
+  data: T | null;
+  error: string | null;
+  loading: boolean;
+}
+const idle = <T,>(): Source<T> => ({ data: null, error: null, loading: true });
+
+const REFRESH_MS = 5 * 60_000;
+
+function ThreatPage() {
+  const getPagasaSignalFn = useServerFn(getPagasaSignal);
+  const getNoahStatusFn = useServerFn(getNoahStatus);
+  const getBuntunStatusFn = useServerFn(getBuntunStatus);
+
+  const nodesQuery = useQuery({ queryKey: ["nodes"], queryFn: api.listNodes });
+
+  const [rain, setRain] = useState<Source<RainReading>>(idle);
+  const [noah, setNoah] = useState<Source<NoahStatus>>(idle);
+  const [noahLive, setNoahLive] = useState<NoahLiveResult | null>(null);
+  const [signal, setSignal] = useState<Source<number>>(idle);
+  const [pagasaLive, setPagasaLive] = useState<PagasaLiveResult | null>(null);
+  const [buntunLive, setBuntunLive] = useState<BuntunLiveResult | null>(null);
+  const [depthM, setDepthM] = useState(0);
+  const [syncedAt, setSyncedAt] = useState<Date | null>(null);
+
+  const load = useCallback(() => {
+    fetchOpenMeteoRain()
+      .then((d) => setRain({ data: d, error: null, loading: false }))
+      .catch((e: unknown) =>
+        setRain((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })),
+      );
+
+    // Live PAGASA CRBFFWC Buntun Station 11 level + upstream watershed rain
+    getBuntunStatusFn()
+      .then((live: BuntunLiveResult) => setBuntunLive(live))
+      .catch(() => null);
+
+    // Live PAGASA General Flood Advisory scan first; the deterministic mock is
+    // only a fallback when the live chain (panel -> CAP feed) fails.
+    getNoahStatusFn()
+      .then((live: NoahLiveResult) => {
+        setNoahLive(live);
+        if (live.ok) {
+          setNoah({ data: live.status, error: null, loading: false });
+          return null;
+        }
+        return fetchNoahStatus().then((mock) =>
+          setNoah({ data: mock, error: null, loading: false }),
+        );
+      })
+      .catch(() =>
+        fetchNoahStatus()
+          .then((mock) => setNoah({ data: mock, error: null, loading: false }))
+          .catch((e: unknown) =>
+            setNoah((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })),
+          ),
+      );
+
+    // Live PAGASA bulletin first; the deterministic mock is only a fallback
+    // when the live chain (pubfiles index -> parser) fails.
+    getPagasaSignalFn()
+      .then((live: PagasaLiveResult) => {
+        setPagasaLive(live);
+        if (live.ok) {
+          setSignal({ data: live.signal, error: null, loading: false });
+          return null;
+        }
+        return fetchPagasaSignal().then((mock) =>
+          setSignal({ data: mock, error: null, loading: false }),
+        );
+      })
+      .catch(() =>
+        fetchPagasaSignal()
+          .then((mock) => setSignal({ data: mock, error: null, loading: false }))
+          .catch((e: unknown) =>
+            setSignal((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })),
+          ),
+      );
+
+    setSyncedAt(new Date());
+  }, [getPagasaSignalFn, getNoahStatusFn, getBuntunStatusFn]);
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const breakdown = computeThreatIndex({
+    rainMaxPct: rain.data?.maxNext3 ?? 0,
+    noah: noah.data ?? "NORMAL",
+    pagasaSignal: signal.data ?? 0,
+    depthM,
+  });
+  const total = breakdown.total;
+  const band = threatBand(total);
+  const sirenArmed = total >= SIREN_THRESHOLD;
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <AppShell />
+      <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-6 py-5">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight">Flood Threat Index — Tuguegarao City</h1>
+            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40%
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {syncedAt && (
+              <span className="hidden font-mono text-[10px] uppercase tracking-wider text-muted-foreground sm:block">
+                Synced {syncedAt.toLocaleTimeString("en-PH", { hour12: false })}
+              </span>
+            )}
+            {sirenArmed ? (
+              <div className="siren-flash flex items-center gap-2 rounded-md border border-risk-critical bg-risk-critical/15 px-4 py-2 font-mono text-sm font-bold tracking-widest text-risk-critical">
+                <span className="inline-block h-2 w-2 rounded-full bg-risk-critical" />
+                SIREN RELAY ARMED
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-md border border-border px-4 py-2 font-mono text-xs tracking-widest text-muted-foreground">
+                <span className="inline-block h-2 w-2 rounded-full bg-grid-line" />
+                SIREN RELAY STANDBY
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Hero: gauge + hardware */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+          <ThreatGauge
+            total={total}
+            label={band.label}
+            color={band.color}
+            flash={band.flash}
+          />
+          <HardwareCard depthM={depthM} onChange={setDepthM} score={breakdown.hardware} />
+        </div>
+
+        {/* API evidence row */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <NoahCard state={noah} score={breakdown.noah} live={noahLive} />
+          <PagasaCard state={signal} score={breakdown.pagasa} live={pagasaLive} />
+          <RainCard state={rain} score={breakdown.rain} />
+        </div>
+
+        {/* Street-level Buntun-to-Node spatial prediction */}
+        <StreetSpatialCard
+          nodes={nodesQuery.data ?? []}
+          buntun={buntunLive}
+          localRainMax3Pct={rain.data?.maxNext3 ?? 0}
+          noahStatus={noah.data ?? "NORMAL"}
+          pagasaSignal={signal.data ?? 0}
+          sensorDepthM={depthM}
+        />
+
+        {/* Breakdown */}
+        <BreakdownPanel breakdown={breakdown} />
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Threat gauge                                                        */
+/* ------------------------------------------------------------------ */
+
+const CX = 160;
+const CY = 158;
+const R = 128;
+const ARC_LEN = Math.PI * R;
+const TICKS = [0, 25, 50, 75, 100];
+
+function polar(angleDeg: number, r: number) {
+  const rad = (angleDeg * Math.PI) / 180;
+  return { x: CX + r * Math.cos(rad), y: CY - r * Math.sin(rad) };
+}
+
+function ThreatGauge({
+  total,
+  label,
+  color,
+  flash,
+}: {
+  total: number;
+  label: string;
+  color: string;
+  flash: boolean;
+}) {
+  const arcPath = `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${CX + R} ${CY}`;
+  const angle = 180 - (total / 100) * 180;
+  const needle = polar(angle, R - 26);
+
+  return (
+    <div className="panel flex flex-col items-center p-6">
+      <div className="flex w-full items-center justify-between">
+        <h2 className="text-sm font-semibold tracking-tight">Flood threat index</h2>
+        <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          Weighted · 0–100
+        </span>
+      </div>
+      <svg viewBox="0 0 320 200" className="mt-2 w-full max-w-[440px]" role="img" aria-label={`Threat index ${total} percent, ${label}`}>
+        {/* baseline */}
+        <line x1={CX - R - 14} y1={CY} x2={CX + R + 14} y2={CY} stroke="var(--color-grid-line)" strokeWidth={1} />
+        {/* track */}
+        <path d={arcPath} fill="none" stroke="var(--color-grid-line)" strokeWidth={16} strokeLinecap="round" />
+        {/* progress */}
+        <path
+          d={arcPath}
+          fill="none"
+          stroke={color}
+          strokeWidth={16}
+          strokeLinecap="round"
+          strokeDasharray={`${(total / 100) * ARC_LEN} ${ARC_LEN}`}
+          className={flash ? "siren-flash" : undefined}
+        />
+        {/* ticks */}
+        {TICKS.map((v) => {
+          const a = 180 - (v / 100) * 180;
+          const o = polar(a, R + 8);
+          const i = polar(a, R + 15);
+          const lp = polar(a, R + 28);
+          return (
+            <g key={v}>
+              <line x1={o.x} y1={o.y} x2={i.x} y2={i.y} stroke="var(--color-grid-line)" strokeWidth={1.5} />
+              <text x={lp.x} y={lp.y + 4} textAnchor="middle" fill="var(--color-muted-foreground)" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>
+                {v}
+              </text>
+            </g>
+          );
+        })}
+        {/* needle */}
+        <line x1={CX} y1={CY} x2={needle.x} y2={needle.y} stroke="var(--color-foreground)" strokeWidth={3} strokeLinecap="round" />
+        <circle cx={CX} cy={CY} r={7} fill="var(--color-panel-elevated)" stroke="var(--color-border)" strokeWidth={1.5} />
+        {/* value */}
+        <text x={CX} y={CY - 46} textAnchor="middle" fill="var(--color-foreground)" style={{ fontSize: 46, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+          {total}
+          <tspan style={{ fontSize: 20, fill: "var(--color-muted-foreground)" }}>%</tspan>
+        </text>
+        <text x={CX} y={CY - 18} textAnchor="middle" fill={color} style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.25em", fontFamily: "var(--font-mono)" }}>
+          {label}
+        </text>
+      </svg>
+      <div className="grid w-full grid-cols-4 gap-2 border-t border-border pt-4 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+        <span style={{ color: "var(--color-risk-safe)" }}>0–30 Low</span>
+        <span style={{ color: "var(--color-risk-watch)" }}>31–70 Elevated</span>
+        <span style={{ color: "var(--color-risk-danger)" }}>71–99 High</span>
+        <span style={{ color: "var(--color-risk-critical)" }}>100 Critical</span>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Hardware ground-truth card                                          */
+/* ------------------------------------------------------------------ */
+
+function HardwareCard({
+  depthM,
+  onChange,
+  score,
+}: {
+  depthM: number;
+  onChange: (v: number) => void;
+  score: number;
+}) {
+  return (
+    <div className="panel flex flex-col p-5">
+      <CardHeader title="Hardware ground truth" badge="ESP32 · Simulated" weight="40%" />
+      <div className="mt-5 flex items-end justify-between">
+        <div className="font-mono text-4xl font-semibold tracking-tight">
+          {depthM.toFixed(2)}
+          <span className="ml-1 text-base text-muted-foreground">m</span>
+        </div>
+        <div className="text-right">
+          <div className="font-mono text-xl font-semibold" style={{ color: "var(--color-primary)" }}>
+            {Math.round(score)}
+            <span className="text-xs text-muted-foreground"> / 40</span>
+          </div>
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Score</div>
+        </div>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={2.5}
+        step={0.05}
+        value={depthM}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        aria-label="Simulated ESP32 water depth"
+        className="mt-5 w-full cursor-pointer"
+        style={{ accentColor: "var(--color-primary)" }}
+      />
+      <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
+        <span>0.0 m</span>
+        <span>2.0 m · full score</span>
+        <span>2.5 m</span>
+      </div>
+      <p className="mt-auto pt-4 text-xs leading-relaxed text-muted-foreground">
+        Stand-in for the Heltec ESP32 ultrasonic water-level sensor. Move the slider to inject a live
+        depth reading — the threat index and gauge recompute instantly. Full weight is reached at 2.0 m.
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* API evidence cards                                                  */
+/* ------------------------------------------------------------------ */
+
+function CardHeader({ title, badge, weight }: { title: string; badge: string; weight: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
+        <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+          {badge}
+        </span>
+      </div>
+      <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--color-primary)" }}>
+        {weight}
+      </span>
+    </div>
+  );
+}
+
+function ErrorNote({ error }: { error: string }) {
+  return <p className="mt-4 text-xs text-risk-critical">Feed unavailable: {error}</p>;
+}
+
+const NOAH_COLOR: Record<NoahStatus, string> = {
+  NORMAL: "var(--color-risk-safe)",
+  WARNING: "var(--color-risk-watch)",
+  CRITICAL: "var(--color-risk-critical)",
+};
+
+function NoahCard({
+  state,
+  score,
+  live,
+}: {
+  state: Source<NoahStatus>;
+  score: number;
+  live: NoahLiveResult | null;
+}) {
+  const liveOk = live?.ok ?? false;
+  const note = liveOk
+    ? live!.advisories.length > 0
+      ? `${live!.advisories.length} active flood advisor${live!.advisories.length === 1 ? "y" : "ies"} · ${live!.advisories[0].subtype ?? "General Flood Advisory"}`
+      : "No active flood advisory for Cagayan / Region II"
+    : "Mock fallback — live advisory feed unavailable";
+  return (
+    <div className="panel p-5">
+      <CardHeader
+        title="Project NOAH"
+        badge={liveOk ? "Live advisory" : "Regional status"}
+        weight="15%"
+      />
+      {state.loading && !state.data ? (
+        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
+      ) : state.error ? (
+        <ErrorNote error={state.error} />
+      ) : (
+        <>
+          <div className="mt-4 flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: NOAH_COLOR[state.data!] }} />
+            <span className="font-mono text-2xl font-semibold tracking-tight" style={{ color: NOAH_COLOR[state.data!] }}>
+              {state.data}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">PAGASA General Flood Advisory · Cagayan Valley</p>
+          <ScoreFooter score={score} max={15} note={note} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function PagasaCard({
+  state,
+  score,
+  live,
+}: {
+  state: Source<number>;
+  score: number;
+  live: PagasaLiveResult | null;
+}) {
+  const signal = state.data ?? 0;
+  const level = (["safe", "watch", "warn", "danger", "critical"] as const)[Math.min(signal, 4)];
+  const color = riskColor[level];
+  const liveOk = live?.ok ?? false;
+  const note = liveOk
+    ? `Live bulletin · ${live!.cycloneName ?? "—"} · ${live!.isFinal ? "final advisory" : "active"}`
+    : "Mock fallback — live bulletin feed unavailable";
+  return (
+    <div className="panel p-5">
+      <CardHeader
+        title="PAGASA"
+        badge={liveOk ? "Live bulletin" : "Typhoon signal"}
+        weight="15%"
+      />
+      {state.loading && !state.data ? (
+        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
+      ) : state.error ? (
+        <ErrorNote error={state.error} />
+      ) : (
+        <>
+          <div className="mt-4 flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
+            <span className="font-mono text-2xl font-semibold tracking-tight" style={{ color }}>
+              {signal > 0 ? `SIGNAL №${signal}` : "NO SIGNAL"}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">Latest public typhoon bulletin</p>
+          <ScoreFooter score={score} max={15} note={note} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function RainCard({ state, score }: { state: Source<RainReading>; score: number }) {
+  const data = state.data;
+  return (
+    <div className="panel p-5">
+      <CardHeader title="Open-Meteo" badge="Live rainfall" weight="30%" />
+      {state.loading && !data ? (
+        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
+      ) : state.error ? (
+        <ErrorNote error={state.error} />
+      ) : (
+        data && (
+          <>
+            <div className="mt-4 grid h-24 grid-cols-3 items-end gap-3">
+              {data.next3.map((h, i) => (
+                <div key={i} className="flex h-full flex-col items-center justify-end gap-1">
+                  <span className="font-mono text-[10px] text-muted-foreground">{h.probability}%</span>
+                  <div
+                    className="w-full rounded-t"
+                    style={{
+                      height: `${Math.max(3, h.probability)}%`,
+                      background: "var(--color-primary)",
+                      opacity: 0.85,
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-1 grid grid-cols-3 gap-3 font-mono text-[10px] text-muted-foreground">
+              {data.next3.map((h, i) => (
+                <span key={i} className="text-center">
+                  {h.hour}
+                </span>
+              ))}
+            </div>
+            <ScoreFooter
+              score={score}
+              max={30}
+              note={`Max next 3h: ${data.maxNext3}% precipitation probability`}
+            />
+          </>
+        )
+      )}
+    </div>
+  );
+}
+
+function ScoreFooter({ score, max, note }: { score: number; max: number; note: string }) {
+  return (
+    <div className="mt-4 border-t border-border pt-3">
+      <div className="flex items-baseline justify-between">
+        <span className="font-mono text-xs font-semibold">
+          {score}
+          <span className="text-muted-foreground"> / {max} pts</span>
+        </span>
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{note}</p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Breakdown                                                           */
+/* ------------------------------------------------------------------ */
+
+function BreakdownPanel({ breakdown }: { breakdown: ThreatBreakdown }) {
+  const rows = [
+    { label: "Open-Meteo rain probability", weight: 30, score: breakdown.rain },
+    { label: "Project NOAH regional status", weight: 15, score: breakdown.noah },
+    { label: "PAGASA typhoon signal", weight: 15, score: breakdown.pagasa },
+    { label: "ESP32 water depth", weight: 40, score: breakdown.hardware },
+  ];
+  return (
+    <div className="panel p-5">
+      <div className="flex items-baseline justify-between">
+        <h3 className="text-sm font-semibold tracking-tight">Weighted threat index breakdown</h3>
+        <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          Deterministic · no ML
+        </span>
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {rows.map((r) => (
+          <div key={r.label} className="panel-elevated p-3">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{r.label}</div>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="font-mono text-lg font-semibold">{r.score}</span>
+              <span className="font-mono text-[10px] text-muted-foreground">/ {r.weight}</span>
+            </div>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ background: "var(--color-grid-line)" }}>
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${(r.score / r.weight) * 100}%`, background: "var(--color-primary)" }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
