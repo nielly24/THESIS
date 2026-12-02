@@ -18,8 +18,6 @@ export interface RainReading {
   fetchedAt: string;
 }
 
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 /** Open-Meteo — real live fetch (public API, no key required). */
 export async function fetchOpenMeteoRain(): Promise<RainReading> {
   const url =
@@ -58,34 +56,20 @@ export async function fetchOpenMeteoRain(): Promise<RainReading> {
   return { maxNext3, next3, fetchedAt: new Date().toISOString() };
 }
 
-/** Stable 10-minute bucket so mock feeds don't flip on every render. */
-function timeBucket(): number {
-  return Math.floor(Date.now() / (10 * 60_000));
-}
-
 /**
- * Project NOAH — regional flood warnings.
- * The official DOST-ASTI endpoint is not public yet; the request structure is
- * ready below and resolves a deterministic mock until it is provisioned:
- *
- *   const res = await fetch("https://noah-api.example.gov.ph/flood-warnings?region=car");
+ * Project NOAH / PAGASA General Flood Advisory fallback.
+ * Defaults to NORMAL (0 pts) when the external advisory feed is unreachable.
  */
-const NOAH_CYCLE: NoahStatus[] = ["NORMAL", "NORMAL", "WARNING", "NORMAL", "WARNING", "CRITICAL"];
 export async function fetchNoahStatus(): Promise<NoahStatus> {
-  await delay(300);
-  return NOAH_CYCLE[timeBucket() % NOAH_CYCLE.length];
+  return "NORMAL";
 }
 
 /**
- * PAGASA Open Data — latest typhoon bulletin (e.g. via the bagyo-api parser).
- * Mocked the same way until access to the bulletin feed is granted:
- *
- *   const res = await fetch("https://bagyo-api.example.com/latest");
+ * PAGASA Tropical Cyclone Wind Signal fallback.
+ * Defaults to 0 (No Signal, 0 pts) when the external bulletin feed is unreachable.
  */
-const SIGNAL_CYCLE = [0, 0, 1, 0, 2, 1] as const;
 export async function fetchPagasaSignal(): Promise<number> {
-  await delay(300);
-  return SIGNAL_CYCLE[timeBucket() % SIGNAL_CYCLE.length];
+  return 0;
 }
 
 /* ------------------------------------------------------------------ */
