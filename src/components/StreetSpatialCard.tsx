@@ -26,6 +26,33 @@ interface Props {
   sensorDepthM: number;
 }
 
+function formatPlainDiagnosis(rawLabel: string, deltaHM: number): string {
+  const lower = rawLabel.toLowerCase();
+  if (lower.includes("backflow") || lower.includes("overtop") || deltaHM <= 0) {
+    return "River Overflow / Backflow Risk";
+  }
+  if (lower.includes("pluvial") || lower.includes("local") || lower.includes("runoff")) {
+    return "Local Street Rain Accumulation";
+  }
+  if (lower.includes("compound") || lower.includes("combined")) {
+    return "High River + Heavy Street Rain";
+  }
+  return "Normal — Rain Drains Freely";
+}
+
+function formatPlainBriefing(result: SpatialForecastResult, nodeName: string): string {
+  const margin = Math.abs(result.deltaHM).toFixed(2);
+  const river6h = result.buntunProjected6hM.toFixed(2);
+
+  if (result.deltaHM <= 0) {
+    return `${nodeName} is ${margin} m lower than the projected Cagayan River level (${river6h} m at Buntun Bridge). River water can back up into street drains—prepare for flooding and monitor water depth closely.`;
+  }
+  if (result.deltaHM <= 0.5) {
+    return `${nodeName} is only ${margin} m above the projected Cagayan River level (${river6h} m at Buntun Bridge). Street drainage will slow down significantly if heavy rain occurs.`;
+  }
+  return `${nodeName} sits ${margin} m higher than the projected Cagayan River level (${river6h} m at Buntun Bridge), so street rainwater can drain freely into the river. No river flooding expected.`;
+}
+
 export function StreetSpatialCard({
   nodes,
   buntun,
@@ -39,6 +66,7 @@ export function StreetSpatialCard({
   const [selectedNodeId, setSelectedNodeId] = useState<string>(availableNodes[0].node_id);
   const [result, setResult] = useState<SpatialForecastResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
 
   const activeNode =
     availableNodes.find((n) => n.node_id === selectedNodeId) ?? availableNodes[0];
@@ -86,27 +114,37 @@ export function StreetSpatialCard({
         ? "var(--color-risk-watch)"
         : "var(--color-risk-safe)";
 
+  const netRiverChangeM = result ? result.deltaLBasinM + result.deltaLAdvisoryM : 0;
+
   return (
     <div className="panel p-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold tracking-tight">
-              Street-Level Hydraulic &amp; Spatial Analysis
+              Street Flood &amp; River Level Check
             </h2>
             <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-              {result?.aiPowered ? "Gemini AI + DEM" : "Deterministic DEM"}
+              {result?.aiPowered ? "AI + Elevation Map" : "Elevation Model"}
             </span>
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Compares Buntun Bridge river surge against{" "}
+            Compares Cagayan River height at Buntun Bridge against{" "}
             <span className="font-medium text-foreground">{activeNode.location_name}</span>{" "}
-            ground elevation to separate river backflow from local street rain.
+            road elevation to show whether street water can drain safely.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTechDetails((prev) => !prev)}
+            className="rounded-md border border-border bg-panel-elevated px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {showTechDetails ? "Simple View" : "Hydraulic Math"}
+          </button>
+
           {availableNodes.length > 1 && (
             <select
               value={activeNode.node_id}
@@ -140,28 +178,38 @@ export function StreetSpatialCard({
       {result && (
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
           {/* LEFT: Visual Buntun River Gauge + Street Outfall Cross-Section Chart */}
-          <BuntunVisualChart result={result} buntun={buntun} />
+          <BuntunVisualChart
+            result={result}
+            buntun={buntun}
+            showTechDetails={showTechDetails}
+          />
 
-          {/* RIGHT: Plain-English Key Numbers + Tactical Briefing */}
+          {/* RIGHT: Key Numbers + Situation Summary */}
           <div className="flex flex-col justify-between gap-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {/* Card 1: River Forecast */}
               <div className="panel-elevated p-3">
                 <div className="text-[11px] font-medium text-muted-foreground">
-                  Buntun +6h Level
+                  {showTechDetails ? "Buntun +6h Level" : "River Forecast (6h)"}
                 </div>
                 <div className="mt-1 font-mono text-2xl font-bold">
                   {result.buntunProjected6hM.toFixed(2)}
                   <span className="ml-0.5 text-xs font-normal text-muted-foreground">m</span>
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                  Now {result.buntunCurrentM.toFixed(2)}m (+
-                  {(result.deltaLBasinM + result.deltaLAdvisoryM).toFixed(2)}m)
+                  Now {result.buntunCurrentM.toFixed(2)}m ·{" "}
+                  {netRiverChangeM > 0.01
+                    ? `Rising +${netRiverChangeM.toFixed(2)}m`
+                    : netRiverChangeM < -0.01
+                      ? `Receding ${netRiverChangeM.toFixed(2)}m`
+                      : "Steady"}
                 </div>
               </div>
 
+              {/* Card 2: Safety Margin Above River */}
               <div className="panel-elevated p-3">
                 <div className="text-[11px] font-medium text-muted-foreground">
-                  Drainage Buffer (ΔH)
+                  {showTechDetails ? "Drainage Buffer (ΔH)" : "Safety Margin Above River"}
                 </div>
                 <div
                   className="mt-1 font-mono text-2xl font-bold"
@@ -180,30 +228,34 @@ export function StreetSpatialCard({
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
                   {result.deltaHM <= 0
-                    ? "River higher than street"
-                    : "Street safely above river"}
+                    ? `River ${Math.abs(result.deltaHM).toFixed(2)}m above street`
+                    : `Street ${result.deltaHM.toFixed(2)}m higher than river`}
                 </div>
               </div>
 
+              {/* Card 3: Flood Cause / Status */}
               <div className="panel-elevated p-3">
                 <div className="text-[11px] font-medium text-muted-foreground">
-                  Primary Diagnosis
+                  {showTechDetails ? "Primary Diagnosis" : "Flood Cause / Status"}
                 </div>
                 <div className="mt-1 text-xs font-semibold leading-snug" style={{ color: riskColor }}>
-                  {result.primaryDriverLabel}
+                  {showTechDetails
+                    ? result.primaryDriverLabel
+                    : formatPlainDiagnosis(result.primaryDriverLabel, result.deltaHM)}
                 </div>
                 <div className="mt-1 font-mono text-[10px] text-muted-foreground">
-                  ΔE: {result.deltaEM >= 0 ? "+" : ""}
-                  {result.deltaEM.toFixed(1)}m ground diff
+                  {showTechDetails
+                    ? `ΔE: ${result.deltaEM >= 0 ? "+" : ""}${result.deltaEM.toFixed(1)}m ground diff`
+                    : `Road height: ${result.deltaEM >= 0 ? "+" : ""}${result.deltaEM.toFixed(1)}m vs river`}
                 </div>
               </div>
             </div>
 
-            {/* Tactical Briefing Box */}
+            {/* Situation Summary / Tactical Briefing Box */}
             <div className="flex-1 rounded-md border border-border bg-panel-elevated/70 p-4">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
-                  Tactical Action Briefing
+                  {showTechDetails ? "Tactical Hydraulic Briefing" : "Situation Summary"}
                 </span>
                 <button
                   onClick={runEvaluation}
@@ -214,7 +266,9 @@ export function StreetSpatialCard({
                 </button>
               </div>
               <p className="mt-2 text-sm leading-relaxed text-foreground">
-                {result.tacticalAssessment}
+                {showTechDetails
+                  ? result.tacticalAssessment
+                  : formatPlainBriefing(result, activeNode.location_name)}
               </p>
             </div>
           </div>
@@ -231,9 +285,11 @@ export function StreetSpatialCard({
 function BuntunVisualChart({
   result,
   buntun,
+  showTechDetails,
 }: {
   result: SpatialForecastResult;
   buntun: BuntunLiveResult | null;
+  showTechDetails: boolean;
 }) {
   // Scale Buntun Station 11 gauge from 0m to 15m (Critical is 13.0m)
   const MAX_GAUGE_M = 15;
@@ -246,10 +302,10 @@ function BuntunVisualChart({
   const source = buntun?.source ?? "BASEFLOW-FALLBACK";
   const sourceBadge =
     source === "PAGASA-CRBFFWC"
-      ? "LIVE CRBFFWC"
+      ? "LIVE PAGASA"
       : source === "OPEN-METEO-GLOFAS"
-        ? `GLOFAS MODEL${buntun?.dischargeM3s ? ` · ${buntun.dischargeM3s.toLocaleString()} m³/s` : ""}`
-        : "BASE FLOW DATUM";
+        ? `RIVER FLOW MODEL${buntun?.dischargeM3s ? ` · ${buntun.dischargeM3s.toLocaleString()} m³/s` : ""}`
+        : "NORMAL BASELINE";
 
   return (
     <div className="panel-elevated flex flex-col justify-between gap-4 p-4">
@@ -257,7 +313,9 @@ function BuntunVisualChart({
       <div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold">
-            Buntun Bridge Stage (PAGASA Station 11)
+            {showTechDetails
+              ? "Buntun Bridge Stage (PAGASA Station 11)"
+              : "Cagayan River Water Level (Buntun Bridge)"}
           </span>
           <span className="font-mono text-[10px] text-muted-foreground">
             {sourceBadge}
@@ -268,7 +326,7 @@ function BuntunVisualChart({
           {/* Current Level Bar */}
           <div>
             <div className="mb-1 flex justify-between font-mono text-[11px]">
-              <span className="text-muted-foreground">Current Level</span>
+              <span className="text-muted-foreground">Current River Height</span>
               <span className="font-semibold text-foreground">
                 {result.buntunCurrentM.toFixed(2)} m
               </span>
@@ -291,7 +349,7 @@ function BuntunVisualChart({
           {/* Projected +6h Level Bar */}
           <div>
             <div className="mb-1 flex justify-between font-mono text-[11px]">
-              <span className="text-muted-foreground">Projected (+6h)</span>
+              <span className="text-muted-foreground">Expected in 6 Hours</span>
               <span
                 className="font-semibold"
                 style={{
@@ -345,19 +403,24 @@ function BuntunVisualChart({
       <div className="border-t border-border pt-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold">
-            Elevation Comparison (Meters Above Sea Level)
+            {showTechDetails
+              ? "Elevation Comparison (Meters Above Sea Level)"
+              : "Street Ground vs. River Water Height"}
           </span>
           <span className="font-mono text-[10px] text-muted-foreground">
-            ΔH = {result.deltaHM >= 0 ? "+" : ""}
-            {result.deltaHM.toFixed(2)}m
+            {showTechDetails
+              ? `ΔH = ${result.deltaHM >= 0 ? "+" : ""}${result.deltaHM.toFixed(2)}m`
+              : `Clearance: ${result.deltaHM >= 0 ? "+" : ""}${result.deltaHM.toFixed(2)}m`}
           </span>
         </div>
 
         <div className="mt-2.5 space-y-2">
           <div>
             <div className="mb-1 flex justify-between font-mono text-[11px]">
-              <span className="text-muted-foreground">Street Ground (E_street)</span>
-              <span className="font-semibold text-foreground">{result.eStreetNodeM.toFixed(1)} m ASL</span>
+              <span className="text-muted-foreground">
+                {showTechDetails ? "Street Ground (E_street)" : "Street Ground Height"}
+              </span>
+              <span className="font-semibold text-foreground">{result.eStreetNodeM.toFixed(1)} m above sea</span>
             </div>
             <div className="h-3 w-full overflow-hidden rounded bg-background/80">
               <div
@@ -369,7 +432,9 @@ function BuntunVisualChart({
 
           <div>
             <div className="mb-1 flex justify-between font-mono text-[11px]">
-              <span className="text-muted-foreground">Projected River (E_river)</span>
+              <span className="text-muted-foreground">
+                {showTechDetails ? "Projected River (E_river)" : "Projected River Height"}
+              </span>
               <span
                 className="font-semibold"
                 style={{
@@ -377,7 +442,7 @@ function BuntunVisualChart({
                     result.deltaHM <= 0 ? "var(--color-risk-critical)" : "var(--color-primary)",
                 }}
               >
-                {result.eRiverProjectedM.toFixed(2)} m ASL
+                {result.eRiverProjectedM.toFixed(2)} m above sea
               </span>
             </div>
             <div className="h-3 w-full overflow-hidden rounded bg-background/80">
