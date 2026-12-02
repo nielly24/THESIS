@@ -2,8 +2,8 @@
  * Frontend API client — Lovable Cloud (Supabase) for gateways/nodes/telemetry.
  *
  * Real stored telemetry (pushed by gateways through /api/public/gateway/upload)
- * always wins. Nodes with no stored readings fall back to in-browser mock
- * generators so the dashboard still looks alive for demo nodes.
+ * always wins. Nodes with no stored readings stay at 0 cm (dry baseline) until
+ * hardware telemetry is received.
  *
  * Ownership: every gateway/node row carries owner_id = auth.uid(). RLS
  * scopes reads to the owner (admins see all); telemetry is publicly readable.
@@ -11,18 +11,22 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import type { Gateway, Node, TelemetryPoint, ForecastPoint } from "./types";
-import { generateTelemetry, generateForecast } from "./mock-data";
+import { generateForecast } from "./mock-data";
 
 export const MOCK_MODE = false; // real backend for provisioning
 
-// Mock series keyed by node_id, seeded on first read.
+// Series keyed by node_id, seeded with flat dry baseline on first read.
 const telemetryStore = new Map<string, TelemetryPoint[]>();
 const forecastStore = new Map<string, ForecastPoint[]>();
 const nodeRegistry = new Map<string, Node>();
 
-// Nodes that have real stored readings — real data always wins over the mock.
+// Nodes that have real stored readings in Supabase.
 const realNodes = new Set<string>();
 const lastRealTs = new Map<string, string>();
+
+export function hasRealTelemetry(nodeId: string): boolean {
+  return realNodes.has(nodeId);
+}
 
 interface RealRow {
   node_id: string;
@@ -40,10 +44,20 @@ function toPoint(row: RealRow): TelemetryPoint {
   };
 }
 
+function buildDrySeries(node: Node, hours = 24): TelemetryPoint[] {
+  const now = Date.now();
+  return Array.from({ length: hours }, (_, i) => ({
+    node_id: node.node_id,
+    water_distance_cm: node.baseline_depth_cm,
+    battery_voltage: null,
+    timestamp: new Date(now - (hours - 1 - i) * 3600_000).toISOString(),
+  }));
+}
+
 function ensureSeries(node: Node) {
   nodeRegistry.set(node.node_id, node);
   if (!telemetryStore.has(node.node_id)) {
-    const series = generateTelemetry(node, 24);
+    const series = buildDrySeries(node, 24);
     telemetryStore.set(node.node_id, series);
     forecastStore.set(node.node_id, generateForecast(node, series[series.length - 1]));
   }
@@ -57,7 +71,10 @@ async function fetchRealTelemetry(nodeId: string): Promise<TelemetryPoint[] | nu
     .eq("node_id", nodeId)
     .gte("recorded_at", since)
     .order("recorded_at", { ascending: true });
-  if (error || !data?.length) return null;
+  if (error || !data?.length) {
+    realNodes.delete(nodeId);
+    return null;
+  }
   const series = data.map((row: RealRow) => toPoint(row));
   realNodes.add(nodeId);
   lastRealTs.set(nodeId, series[series.length - 1].timestamp);
@@ -167,9 +184,7 @@ export const api = {
     const latest = telem[telem.length - 1];
     const node = nodeRegistry.get(nodeId);
     if (!node || !latest) return [];
-    // Real nodes: derive the 6-hour forecast from the latest stored reading.
     if (realNodes.has(nodeId)) return generateForecast(node, latest);
-    // Mock nodes: reuse the seeded series for stability.
     ensureSeries(node);
     return forecastStore.get(nodeId) ?? [];
   },
@@ -182,14 +197,12 @@ type WsMessage =
 type Listener = (msg: WsMessage) => void;
 
 /**
- * Live updates. Real nodes are polled from stored telemetry; mock-only nodes
- * keep the simulated tick so the demo stays alive.
+ * Live updates — polls Supabase for newly ingested gateway telemetry.
  */
 export function subscribe(listener: Listener): () => void {
   const timer = setInterval(async () => {
-    for (const nodeId of Array.from(realNodes)) {
-      const since = lastRealTs.get(nodeId);
-      if (!since) continue;
+    for (const nodeId of Array.from(nodeRegistry.keys())) {
+      const since = lastRealTs.get(nodeId) ?? new Date(Date.now() - 60_000).toISOString();
       const { data } = await supabase
         .from("telemetry")
         .select("node_id, water_distance_cm, battery_voltage, recorded_at")
@@ -198,27 +211,11 @@ export function subscribe(listener: Listener): () => void {
         .order("recorded_at", { ascending: true })
         .limit(100);
       for (const row of (data ?? []) as RealRow[]) {
+        realNodes.add(nodeId);
         lastRealTs.set(nodeId, row.recorded_at);
         listener({ type: "telemetry", payload: toPoint(row) });
       }
     }
-
-    const mockKeys = Array.from(telemetryStore.keys()).filter((id) => !realNodes.has(id));
-    if (!mockKeys.length) return;
-    const nodeId = mockKeys[Math.floor(Math.random() * mockKeys.length)];
-    const series = telemetryStore.get(nodeId);
-    if (!series || !series.length) return;
-    const prev = series[series.length - 1];
-    const delta = (Math.random() - 0.55) * 6;
-    const next: TelemetryPoint = {
-      node_id: nodeId,
-      water_distance_cm: Math.max(15, Math.round((prev.water_distance_cm + delta) * 10) / 10),
-      battery_voltage: prev.battery_voltage,
-      timestamp: new Date().toISOString(),
-    };
-    series.push(next);
-    if (series.length > 24 * 4 + 20) series.shift();
-    listener({ type: "telemetry", payload: next });
   }, 5000);
   return () => clearInterval(timer);
 }

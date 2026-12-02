@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { hasRealTelemetry } from "@/lib/api";
 import { getBuntunStatus } from "@/lib/buntun.functions";
 import {
   evaluateStreetNodeSpatial,
@@ -23,7 +24,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
   const [spatial, setSpatial] = useState<SpatialForecastResult | null>(null);
 
   // True only when real hardware telemetry exists in Supabase
-  const hasLiveSensor = Boolean(status.latest) && telemetry.length > 0;
+  const hasLiveSensor = hasRealTelemetry(status.node.node_id);
   const baselineCm = status.node.baseline_depth_cm;
   const currentLevelCm = hasLiveSensor ? status.waterLevelCm : 0;
   const currentLevelM = currentLevelCm / 100;
@@ -181,7 +182,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
             {status.node.latitude.toFixed(4)}, {status.node.longitude.toFixed(4)}
           </div>
           {spatial && (
-            <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded border border-border bg-panel-elevated px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+            <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
               <span>Road {spatial.eStreetNodeM.toFixed(1)}m high</span>
               <span>·</span>
               <span
@@ -201,7 +202,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         </div>
         <button
           onClick={onClose}
-          className="shrink-0 rounded-md border border-border/60 p-2 text-muted-foreground transition-colors hover:bg-panel-elevated hover:text-foreground"
+          className="shrink-0 rounded-xl border border-border/60 p-2 text-muted-foreground transition-colors hover:bg-panel-elevated hover:text-foreground"
           aria-label="Close panel"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -216,7 +217,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           <Stat
             label="Now"
             value={`${currentLevelM.toFixed(2)} m`}
-            sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Awaiting sensor"}
+            sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Dry road"}
             color={riskColor[currentRisk]}
           />
           <Stat
@@ -283,7 +284,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           <BatteryIcon voltage={status.latest?.battery_voltage ?? 0} />
           <div className="font-mono text-xs">
             <div className="text-foreground">
-              {status.latest?.battery_voltage ? `${status.latest.battery_voltage.toFixed(2)} V` : "Offline"}
+              {status.latest?.battery_voltage ? `${status.latest.battery_voltage.toFixed(2)} V` : "Standby"}
             </div>
             <div className="text-[10px] text-muted-foreground">Node battery</div>
           </div>

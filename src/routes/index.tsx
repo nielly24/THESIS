@@ -4,6 +4,7 @@ import { AppShell } from "@/components/AppShell";
 import { NodePanel } from "@/components/NodePanel";
 import { WeatherCompanion } from "@/components/WeatherCompanion";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
+import { hasRealTelemetry } from "@/lib/api";
 import { riskColor, riskLabel } from "@/lib/risk";
 import type { RiskLevel } from "@/lib/types";
 
@@ -30,7 +31,7 @@ function DashboardPage() {
 
   // Normalize uncalibrated mock peaks and align live depth thresholds with spatial analysis
   const calibratedStatuses = statuses.map((s) => {
-    const hasLive = Boolean(s.latest) && (telemetryByNode[s.node.node_id]?.length ?? 0) > 0;
+    const hasLive = hasRealTelemetry(s.node.node_id);
     const currentCm = hasLive ? s.waterLevelCm : 0;
     const peakCm = currentCm;
 
