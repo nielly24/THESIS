@@ -2,8 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { AppShell } from "@/components/AppShell";
 import { NodePanel } from "@/components/NodePanel";
+import { WeatherCompanion } from "@/components/WeatherCompanion";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { riskColor, riskLabel } from "@/lib/risk";
+import type { RiskLevel } from "@/lib/types";
 
 const FloodMap = lazy(() =>
   import("@/components/FloodMap").then((m) => ({ default: m.FloodMap })),
@@ -45,8 +47,25 @@ function DashboardPage() {
     (s) => s.forecastRisk === "critical" || s.forecastRisk === "danger",
   );
 
+  const highestRisk = calibratedStatuses.reduce<RiskLevel>(
+    (worst, s) => {
+      const rank: Record<RiskLevel, number> = {
+        safe: 0,
+        watch: 1,
+        warn: 2,
+        danger: 3,
+        critical: 4,
+      };
+      return rank[s.risk] > rank[worst] ? s.risk : worst;
+    },
+    "safe",
+  );
+
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
+      {/* Friendly Mascot Status Banner */}
+      <WeatherCompanion risk={highestRisk} />
+
       {/* Fleet summary */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
         <SummaryCard
@@ -141,7 +160,7 @@ function DashboardPage() {
                 <RiskPill risk={s.risk} />
               </div>
 
-              <div className="flex items-center justify-between rounded bg-panel-elevated/60 px-2.5 py-1.5 font-mono text-xs">
+              <div className="flex items-center justify-between rounded-lg bg-panel-elevated/60 px-2.5 py-1.5 font-mono text-xs">
                 <div>
                   <span className="text-muted-foreground">Now: </span>
                   <span className="font-semibold">{s.waterLevelCm.toFixed(1)} cm</span>
@@ -200,11 +219,11 @@ function DashboardPage() {
 function RiskPill({ risk, dashed }: { risk: keyof typeof riskColor; dashed?: boolean }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px]"
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
       style={{
         color: riskColor[risk],
         border: `1px ${dashed ? "dashed" : "solid"} ${riskColor[risk]}`,
-        background: `color-mix(in oklch, ${riskColor[risk]} 10%, transparent)`,
+        background: `color-mix(in oklch, ${riskColor[risk]} 12%, transparent)`,
       }}
     >
       <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: riskColor[risk] }} />
@@ -225,7 +244,7 @@ function SummaryCard({
   accent?: string;
 }) {
   return (
-    <div className="panel p-3 sm:p-4">
+    <div className="panel p-3.5 sm:p-4">
       <div className="flex items-center gap-1.5 sm:gap-2">
         <span
           className="inline-block h-2 w-2 shrink-0 rounded-full"
@@ -254,7 +273,7 @@ function MapFallback() {
 function MapLegend() {
   const items: (keyof typeof riskColor)[] = ["safe", "watch", "warn", "danger", "critical"];
   return (
-    <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] flex flex-wrap gap-x-2.5 gap-y-1 rounded-md border border-border bg-panel/90 px-2.5 py-1.5 backdrop-blur sm:bottom-3 sm:left-3 sm:flex-col sm:gap-1 sm:p-2.5">
+    <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] flex flex-wrap gap-x-2.5 gap-y-1 rounded-xl border border-border bg-panel/90 px-2.5 py-1.5 backdrop-blur sm:bottom-3 sm:left-3 sm:flex-col sm:gap-1 sm:p-2.5">
       <div className="hidden font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground sm:block">
         Risk
       </div>
@@ -284,10 +303,10 @@ function EmptyPanel({
         Selection
       </div>
       <h2 className="mt-1 text-base font-semibold tracking-tight sm:text-lg">
-        Pick a node to inspect
+        Tap a street node to inspect
       </h2>
       <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
-        Tap any marker on the map or a node below to inspect its 24-hour trend and 6-hour elevation forecast.
+        Pick any marker on the map or a neighborhood below to check its 24-hour water level and 6-hour outlook.
       </p>
 
       {highest && (
@@ -312,13 +331,12 @@ function EmptyPanel({
         </button>
       )}
 
-      <div className="mt-4 rounded-md border border-border bg-panel-elevated/50 p-3 sm:mt-auto">
+      <div className="mt-4 rounded-xl border border-border bg-panel-elevated/50 p-3 sm:mt-auto">
         <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          Pipeline
+          How it works
         </div>
         <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Gateway ingests LoRa telemetry → backend merges 24h history with
-          Open-Meteo &amp; elevation data → dashboard streams live updates.
+          Street sensors send live water levels over LoRa, combined with Open-Meteo rainfall and road elevation to forecast local flooding.
         </div>
       </div>
     </div>
