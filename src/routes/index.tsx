@@ -11,7 +11,7 @@ const FloodMap = lazy(() =>
 
 export const Route = createFileRoute("/")({
   component: () => (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col overflow-x-hidden">
       <AppShell />
       <DashboardPage />
     </div>
@@ -46,9 +46,9 @@ function DashboardPage() {
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-6 py-5">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
       {/* Fleet summary */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
         <SummaryCard
           label="Active nodes"
           value={calibratedStatuses.length.toString()}
@@ -69,14 +69,14 @@ function DashboardPage() {
         <SummaryCard
           label="Last forecast"
           value="just now"
-          sub="DEM + Open-Meteo · hourly"
+          sub="Elevation + Open-Meteo"
           accent="var(--color-primary)"
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_420px]">
+      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-[1fr_420px]">
         {/* Map */}
-        <div className="panel grid-bg relative h-[560px] overflow-hidden">
+        <div className="panel grid-bg relative h-[340px] overflow-hidden sm:h-[460px] lg:h-[560px]">
           {mounted ? (
             <Suspense fallback={<MapFallback />}>
               {isLoading ? (
@@ -96,7 +96,7 @@ function DashboardPage() {
         </div>
 
         {/* Side panel */}
-        <div className="h-[560px]">
+        <div className="h-auto lg:h-[560px]">
           {selected ? (
             <NodePanel
               status={selected}
@@ -109,48 +109,89 @@ function DashboardPage() {
         </div>
       </div>
 
-      {/* Node table */}
+      {/* Node fleet — Mobile Card List (< md) + Desktop Table (>= md) */}
       <div className="panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-border p-4">
+        <div className="flex items-center justify-between border-b border-border p-3.5 sm:p-4">
           <h2 className="text-sm font-semibold">Node fleet</h2>
           <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
             Live telemetry
           </span>
         </div>
-        <table className="w-full text-sm">
-          <thead className="bg-panel-elevated/50 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <tr>
-              <th className="px-4 py-2 text-left font-medium">Node</th>
-              <th className="px-4 py-2 text-left font-medium">Location</th>
-              <th className="px-4 py-2 text-right font-medium">Now (cm)</th>
-              <th className="px-4 py-2 text-right font-medium">+6h peak</th>
-              <th className="px-4 py-2 text-left font-medium">Status</th>
-              <th className="px-4 py-2 text-left font-medium">Forecast</th>
-            </tr>
-          </thead>
-          <tbody>
-            {calibratedStatuses.map((s) => (
-              <tr
-                key={s.node.node_id}
-                className={`cursor-pointer border-t border-border transition-colors hover:bg-panel-elevated/70 ${
-                  selectedId === s.node.node_id ? "bg-panel-elevated" : ""
-                }`}
-                onClick={() => setSelectedId(s.node.node_id)}
-              >
-                <td className="px-4 py-2.5 font-mono text-xs">{s.node.node_id}</td>
-                <td className="px-4 py-2.5">{s.node.location_name}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{s.waterLevelCm.toFixed(1)}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{s.peakForecastCm.toFixed(1)}</td>
-                <td className="px-4 py-2.5">
-                  <RiskPill risk={s.risk} />
-                </td>
-                <td className="px-4 py-2.5">
-                  <RiskPill risk={s.forecastRisk} dashed />
-                </td>
+
+        {/* Mobile stacked cards */}
+        <div className="divide-y divide-border md:hidden">
+          {calibratedStatuses.map((s) => (
+            <button
+              key={s.node.node_id}
+              type="button"
+              onClick={() => setSelectedId(s.node.node_id)}
+              className={`flex w-full flex-col gap-2 p-3.5 text-left transition-colors active:bg-panel-elevated ${
+                selectedId === s.node.node_id ? "bg-panel-elevated" : ""
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-foreground">
+                    {s.node.location_name}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    {s.node.node_id}
+                  </div>
+                </div>
+                <RiskPill risk={s.risk} />
+              </div>
+
+              <div className="flex items-center justify-between rounded bg-panel-elevated/60 px-2.5 py-1.5 font-mono text-xs">
+                <div>
+                  <span className="text-muted-foreground">Now: </span>
+                  <span className="font-semibold">{s.waterLevelCm.toFixed(1)} cm</span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">+6h: </span>
+                  <span className="font-semibold">{s.peakForecastCm.toFixed(1)} cm</span>
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden overflow-x-auto md:block">
+          <table className="w-full text-sm">
+            <thead className="bg-panel-elevated/50 text-[11px] uppercase tracking-wider text-muted-foreground">
+              <tr>
+                <th className="px-4 py-2 text-left font-medium">Node</th>
+                <th className="px-4 py-2 text-left font-medium">Location</th>
+                <th className="px-4 py-2 text-right font-medium">Now (cm)</th>
+                <th className="px-4 py-2 text-right font-medium">+6h peak</th>
+                <th className="px-4 py-2 text-left font-medium">Status</th>
+                <th className="px-4 py-2 text-left font-medium">Forecast</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {calibratedStatuses.map((s) => (
+                <tr
+                  key={s.node.node_id}
+                  className={`cursor-pointer border-t border-border transition-colors hover:bg-panel-elevated/70 ${
+                    selectedId === s.node.node_id ? "bg-panel-elevated" : ""
+                  }`}
+                  onClick={() => setSelectedId(s.node.node_id)}
+                >
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{s.node.node_id}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5">{s.node.location_name}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{s.waterLevelCm.toFixed(1)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{s.peakForecastCm.toFixed(1)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <RiskPill risk={s.risk} />
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <RiskPill risk={s.forecastRisk} dashed />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
@@ -184,18 +225,20 @@ function SummaryCard({
   accent?: string;
 }) {
   return (
-    <div className="panel p-4">
-      <div className="flex items-center gap-2">
+    <div className="panel p-3 sm:p-4">
+      <div className="flex items-center gap-1.5 sm:gap-2">
         <span
-          className="inline-block h-2 w-2 rounded-full"
+          className="inline-block h-2 w-2 shrink-0 rounded-full"
           style={{ background: accent ?? "var(--color-primary)" }}
         />
-        <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+        <div className="truncate font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground sm:text-[10px] sm:tracking-[0.2em]">
           {label}
         </div>
       </div>
-      <div className="mt-2 font-mono text-2xl font-semibold tracking-tight">{value}</div>
-      <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>
+      <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight sm:mt-2 sm:text-2xl">
+        {value}
+      </div>
+      <div className="mt-0.5 truncate text-[11px] text-muted-foreground sm:text-xs">{sub}</div>
     </div>
   );
 }
@@ -211,14 +254,14 @@ function MapFallback() {
 function MapLegend() {
   const items: (keyof typeof riskColor)[] = ["safe", "watch", "warn", "danger", "critical"];
   return (
-    <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-col gap-1 rounded-md border border-border bg-panel/85 p-2.5 backdrop-blur">
-      <div className="mb-0.5 font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground">
+    <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] flex flex-wrap gap-x-2.5 gap-y-1 rounded-md border border-border bg-panel/90 px-2.5 py-1.5 backdrop-blur sm:bottom-3 sm:left-3 sm:flex-col sm:gap-1 sm:p-2.5">
+      <div className="hidden font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground sm:block">
         Risk
       </div>
       {items.map((r) => (
-        <div key={r} className="flex items-center gap-2">
+        <div key={r} className="flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full" style={{ background: riskColor[r] }} />
-          <span className="text-[11px]">{riskLabel[r]}</span>
+          <span className="text-[10px] sm:text-[11px]">{riskLabel[r]}</span>
         </div>
       ))}
     </div>
@@ -236,29 +279,28 @@ function EmptyPanel({
     (a, b) => b.peakForecastCm - a.peakForecastCm,
   )[0];
   return (
-    <div className="panel flex h-full flex-col items-stretch p-5">
+    <div className="panel flex h-full flex-col items-stretch p-4 sm:p-5">
       <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
         Selection
       </div>
-      <h2 className="mt-1 text-lg font-semibold tracking-tight">
+      <h2 className="mt-1 text-base font-semibold tracking-tight sm:text-lg">
         Pick a node to inspect
       </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Click any marker on the map or a row in the fleet table to open its
-        24-hour trend and 6-hour DEM forecast.
+      <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
+        Tap any marker on the map or a node below to inspect its 24-hour trend and 6-hour elevation forecast.
       </p>
 
       {highest && (
         <button
           onClick={() => onSelect(highest.node.node_id)}
-          className="panel-elevated mt-5 cursor-pointer text-left transition-colors hover:border-primary/50"
+          className="panel-elevated mt-4 cursor-pointer text-left transition-colors hover:border-primary/50 sm:mt-5"
         >
-          <div className="p-4">
+          <div className="p-3.5 sm:p-4">
             <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
               Highest projected risk
             </div>
             <div className="mt-1 flex items-baseline justify-between gap-2">
-              <div className="text-base font-semibold">{highest.node.location_name}</div>
+              <div className="text-sm font-semibold sm:text-base">{highest.node.location_name}</div>
               <div className="font-mono text-sm" style={{ color: riskColor[highest.forecastRisk] }}>
                 {highest.peakForecastCm.toFixed(1)} cm
               </div>
@@ -270,13 +312,13 @@ function EmptyPanel({
         </button>
       )}
 
-      <div className="mt-auto rounded-md border border-border bg-panel-elevated/50 p-3">
+      <div className="mt-4 rounded-md border border-border bg-panel-elevated/50 p-3 sm:mt-auto">
         <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
           Pipeline
         </div>
         <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
           Gateway ingests LoRa telemetry → backend merges 24h history with
-          Open-Meteo &amp; DEM elevation → dashboard streams live updates.
+          Open-Meteo &amp; elevation data → dashboard streams live updates.
         </div>
       </div>
     </div>

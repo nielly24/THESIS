@@ -22,7 +22,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
 
   const [spatial, setSpatial] = useState<SpatialForecastResult | null>(null);
 
-  // True only when real hardware telemetry exists in Supabase (not Lovable's mock fallback)
+  // True only when real hardware telemetry exists in Supabase
   const hasLiveSensor = Boolean(status.latest) && telemetry.length > 0;
   const baselineCm = status.node.baseline_depth_cm;
   const currentLevelCm = hasLiveSensor ? status.waterLevelCm : 0;
@@ -72,7 +72,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
     evaluateSpatialFn,
   ]);
 
-  // Recalibrate +6h forecast curve using Buntun elevation delta (ΔH)
+  // Recalibrate +6h forecast curve using Buntun elevation delta
   const calibrated = useMemo(() => {
     if (!spatial) {
       return {
@@ -91,7 +91,6 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
       };
     }
 
-    // River overtopping height in meters (0 if river stays below street elevation)
     const riverOvertopM = spatial.deltaHM < 0 ? Math.abs(spatial.deltaHM) : 0;
     const localPondingM =
       riverOvertopM > 0 ? 0 : spatial.streetRiskLevel === "WARNING" ? 0.12 : 0;
@@ -145,7 +144,6 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
   const deltaM = Number((calibrated.peakM - currentLevelM).toFixed(2));
   const currentRisk: RiskLevel = hasLiveSensor ? status.risk : "safe";
 
-  // Pass flat 0-level telemetry to chart when no live hardware is attached yet
   const effectiveTelemetry: TelemetryPoint[] = hasLiveSensor
     ? telemetry
     : Array.from(
@@ -170,19 +168,21 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
   } as NodeStatus;
 
   return (
-    <aside className="panel flex h-full w-full flex-col overflow-hidden">
-      <header className="flex items-start justify-between gap-3 border-b border-border p-5">
-        <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+    <aside className="panel flex h-auto w-full flex-col overflow-hidden lg:h-full">
+      <header className="flex shrink-0 items-start justify-between gap-3 border-b border-border p-3.5 sm:p-5">
+        <div className="min-w-0">
+          <div className="truncate font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
             {status.node.node_id} · {status.node.gateway_id}
           </div>
-          <h2 className="mt-1 text-lg font-semibold tracking-tight">{status.node.location_name}</h2>
-          <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+          <h2 className="mt-1 truncate text-base font-semibold tracking-tight sm:text-lg">
+            {status.node.location_name}
+          </h2>
+          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground sm:text-xs">
             {status.node.latitude.toFixed(4)}, {status.node.longitude.toFixed(4)}
           </div>
           {spatial && (
-            <div className="mt-1.5 inline-flex items-center gap-1.5 rounded border border-border bg-panel-elevated px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-              <span>Elev {spatial.eStreetNodeM.toFixed(1)}m ASL</span>
+            <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded border border-border bg-panel-elevated px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span>Road {spatial.eStreetNodeM.toFixed(1)}m high</span>
               <span>·</span>
               <span
                 style={{
@@ -192,15 +192,16 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
                       : "var(--color-risk-safe)",
                 }}
               >
-                Buffer {spatial.deltaHM >= 0 ? "+" : ""}
-                {spatial.deltaHM.toFixed(2)}m vs Buntun
+                {spatial.deltaHM >= 0
+                  ? `+${spatial.deltaHM.toFixed(2)}m above river`
+                  : `${Math.abs(spatial.deltaHM).toFixed(2)}m below river`}
               </span>
             </div>
           )}
         </div>
         <button
           onClick={onClose}
-          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-panel-elevated hover:text-foreground"
+          className="shrink-0 rounded-md border border-border/60 p-2 text-muted-foreground transition-colors hover:bg-panel-elevated hover:text-foreground"
           aria-label="Close panel"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -209,73 +210,76 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         </button>
       </header>
 
-      <div className="grid grid-cols-2 gap-3 p-5">
-        <Stat
-          label="Now"
-          value={`${currentLevelM.toFixed(2)} m`}
-          sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Awaiting sensor"}
-          color={riskColor[currentRisk]}
-        />
-        <Stat
-          label="Peak +6h"
-          value={`${calibrated.peakM.toFixed(2)} m`}
-          sub={`${deltaM >= 0 ? "+" : ""}${deltaM.toFixed(2)} m${deltaM === 0 ? " · Stable" : ""}`}
-          color={
-            deltaM <= 0 && calibrated.forecastRisk !== "critical"
-              ? "var(--color-risk-safe)"
-              : riskColor[calibrated.forecastRisk]
-          }
-        />
-      </div>
+      {/* Scrollable Content Area */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="grid grid-cols-2 gap-2.5 p-3.5 sm:gap-3 sm:p-5">
+          <Stat
+            label="Now"
+            value={`${currentLevelM.toFixed(2)} m`}
+            sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Awaiting sensor"}
+            color={riskColor[currentRisk]}
+          />
+          <Stat
+            label="Peak +6h"
+            value={`${calibrated.peakM.toFixed(2)} m`}
+            sub={`${deltaM >= 0 ? "+" : ""}${deltaM.toFixed(2)} m${deltaM === 0 ? " · Stable" : ""}`}
+            color={
+              deltaM <= 0 && calibrated.forecastRisk !== "critical"
+                ? "var(--color-risk-safe)"
+                : riskColor[calibrated.forecastRisk]
+            }
+          />
+        </div>
 
-      <div className="px-5">
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="text-sm font-medium">Water level trend</h3>
-          <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            24h actual · DEM +6h forecast
+        <div className="px-3.5 sm:px-5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+            <h3 className="text-sm font-medium">Water level trend</h3>
+            <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground sm:text-[10px]">
+              24h actual · +6h forecast
+            </div>
+          </div>
+          <div className="panel-elevated p-2.5 sm:p-3">
+            <ForecastChart status={statusWithSeries} />
           </div>
         </div>
-        <div className="panel-elevated p-3">
-          <ForecastChart status={statusWithSeries} />
+
+        <div className="my-4 space-y-2 px-3.5 sm:my-5 sm:px-5">
+          <h3 className="text-sm font-medium">Hourly forecast</h3>
+          <div className="panel-elevated divide-y divide-border">
+            {calibrated.forecasts.map((f) => {
+              const levelM = Math.max(0, (baselineCm - f.predicted_water_distance_cm) / 100);
+              const t = new Date(f.target_forecast_timestamp);
+              const hoursAhead = Math.round(
+                (t.getTime() - Date.now()) / (60 * 60_000),
+              );
+              return (
+                <div
+                  key={f.target_forecast_timestamp}
+                  className="flex items-center justify-between px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5 sm:gap-3">
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      +{hoursAhead}h
+                    </span>
+                    <span className="font-mono text-xs">
+                      {t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 sm:gap-3">
+                    <span className="font-mono text-sm">{levelM.toFixed(2)} m</span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {f.confidence_percentage}% conf
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      <div className="mt-5 space-y-2 px-5">
-        <h3 className="text-sm font-medium">Hourly forecast</h3>
-        <div className="panel-elevated divide-y divide-border">
-          {calibrated.forecasts.map((f) => {
-            const levelM = Math.max(0, (baselineCm - f.predicted_water_distance_cm) / 100);
-            const t = new Date(f.target_forecast_timestamp);
-            const hoursAhead = Math.round(
-              (t.getTime() - Date.now()) / (60 * 60_000),
-            );
-            return (
-              <div
-                key={f.target_forecast_timestamp}
-                className="flex items-center justify-between px-3 py-2"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    +{hoursAhead}h
-                  </span>
-                  <span className="font-mono text-xs">
-                    {t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono text-sm">{levelM.toFixed(2)} m</span>
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {f.confidence_percentage}% conf
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <footer className="mt-auto flex items-center justify-between gap-3 border-t border-border p-4">
-        <div className="flex items-center gap-3">
+      <footer className="mt-auto flex shrink-0 items-center justify-between gap-3 border-t border-border p-3.5 sm:p-4">
+        <div className="flex items-center gap-2.5 sm:gap-3">
           <BatteryIcon voltage={status.latest?.battery_voltage ?? 0} />
           <div className="font-mono text-xs">
             <div className="text-foreground">
@@ -285,7 +289,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           </div>
         </div>
         <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Baseline {(baselineCm / 100).toFixed(2)} m
+          Sensor height {(baselineCm / 100).toFixed(2)} m
         </div>
       </footer>
     </aside>
@@ -294,14 +298,16 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
 
 function Stat({ label, value, sub, color }: { label: string; value: string; sub: string; color: string }) {
   return (
-    <div className="panel-elevated p-3">
+    <div className="panel-elevated p-2.5 sm:p-3">
       <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
         {label}
       </div>
-      <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight">{value}</div>
-      <div className="mt-1 flex items-center gap-1.5 text-xs">
-        <span className="inline-block h-2 w-2 rounded-full" style={{ background: color }} />
-        <span style={{ color }}>{sub}</span>
+      <div className="mt-1 font-mono text-xl font-semibold tracking-tight sm:mt-1.5 sm:text-2xl">
+        {value}
+      </div>
+      <div className="mt-1 flex items-center gap-1.5 text-[11px] sm:text-xs">
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+        <span className="truncate" style={{ color }}>{sub}</span>
       </div>
     </div>
   );

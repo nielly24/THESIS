@@ -117,19 +117,19 @@ export function StreetSpatialCard({
   const netRiverChangeM = result ? result.deltaLBasinM + result.deltaLAdvisoryM : 0;
 
   return (
-    <div className="panel p-5">
+    <div className="panel p-3.5 sm:p-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div>
+      <div className="flex flex-col gap-3 border-b border-border pb-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:pb-4">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold tracking-tight">
+            <h2 className="text-sm font-semibold tracking-tight sm:text-base">
               Street Flood &amp; River Level Check
             </h2>
             <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
               {result?.aiPowered ? "AI + Elevation Map" : "Elevation Model"}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             Compares Cagayan River height at Buntun Bridge against{" "}
             <span className="font-medium text-foreground">{activeNode.location_name}</span>{" "}
             road elevation to show whether street water can drain safely.
@@ -140,7 +140,7 @@ export function StreetSpatialCard({
           <button
             type="button"
             onClick={() => setShowTechDetails((prev) => !prev)}
-            className="rounded-md border border-border bg-panel-elevated px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+            className="min-h-[34px] rounded-md border border-border bg-panel-elevated px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
           >
             {showTechDetails ? "Simple View" : "Hydraulic Math"}
           </button>
@@ -149,7 +149,7 @@ export function StreetSpatialCard({
             <select
               value={activeNode.node_id}
               onChange={(e) => setSelectedNodeId(e.target.value)}
-              className="rounded-md border border-border bg-panel-elevated px-2.5 py-1.5 font-mono text-xs"
+              className="min-h-[34px] rounded-md border border-border bg-panel-elevated px-2.5 py-1 font-mono text-xs"
             >
               {availableNodes.map((n) => (
                 <option key={n.node_id} value={n.node_id}>
@@ -160,7 +160,7 @@ export function StreetSpatialCard({
           )}
           {result && (
             <span
-              className={`rounded-md border px-3 py-1 font-mono text-xs font-bold tracking-widest ${
+              className={`ml-auto rounded-md border px-3 py-1 font-mono text-xs font-bold tracking-widest sm:ml-0 ${
                 result.streetRiskLevel === "CRITICAL" ? "siren-flash" : ""
               }`}
               style={{
@@ -176,7 +176,7 @@ export function StreetSpatialCard({
       </div>
 
       {result && (
-        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
+        <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:mt-4 sm:gap-4 lg:grid-cols-[1.15fr_1fr]">
           {/* LEFT: Visual Buntun River Gauge + Street Outfall Cross-Section Chart */}
           <BuntunVisualChart
             result={result}
@@ -186,13 +186,13 @@ export function StreetSpatialCard({
 
           {/* RIGHT: Key Numbers + Situation Summary */}
           <div className="flex flex-col justify-between gap-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
               {/* Card 1: River Forecast */}
               <div className="panel-elevated p-3">
                 <div className="text-[11px] font-medium text-muted-foreground">
                   {showTechDetails ? "Buntun +6h Level" : "River Forecast (6h)"}
                 </div>
-                <div className="mt-1 font-mono text-2xl font-bold">
+                <div className="mt-1 font-mono text-xl font-bold sm:text-2xl">
                   {result.buntunProjected6hM.toFixed(2)}
                   <span className="ml-0.5 text-xs font-normal text-muted-foreground">m</span>
                 </div>
@@ -212,7 +212,7 @@ export function StreetSpatialCard({
                   {showTechDetails ? "Drainage Buffer (ΔH)" : "Safety Margin Above River"}
                 </div>
                 <div
-                  className="mt-1 font-mono text-2xl font-bold"
+                  className="mt-1 font-mono text-xl font-bold sm:text-2xl"
                   style={{
                     color:
                       result.deltaHM <= 0
@@ -252,20 +252,20 @@ export function StreetSpatialCard({
             </div>
 
             {/* Situation Summary / Tactical Briefing Box */}
-            <div className="flex-1 rounded-md border border-border bg-panel-elevated/70 p-4">
-              <div className="flex items-center justify-between">
+            <div className="flex-1 rounded-md border border-border bg-panel-elevated/70 p-3.5 sm:p-4">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
                   {showTechDetails ? "Tactical Hydraulic Briefing" : "Situation Summary"}
                 </span>
                 <button
                   onClick={runEvaluation}
                   disabled={loading}
-                  className="rounded border border-border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider hover:bg-panel disabled:opacity-50"
+                  className="min-h-[30px] rounded border border-border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider hover:bg-panel disabled:opacity-50"
                 >
                   {loading ? "Updating…" : "Refresh"}
                 </button>
               </div>
-              <p className="mt-2 text-sm leading-relaxed text-foreground">
+              <p className="mt-2 text-xs leading-relaxed text-foreground sm:text-sm">
                 {showTechDetails
                   ? result.tacticalAssessment
                   : formatPlainBriefing(result, activeNode.location_name)}
@@ -291,11 +291,9 @@ function BuntunVisualChart({
   buntun: BuntunLiveResult | null;
   showTechDetails: boolean;
 }) {
-  // Scale Buntun Station 11 gauge from 0m to 15m (Critical is 13.0m)
   const MAX_GAUGE_M = 15;
   const pct = (m: number) => Math.min(100, Math.max(2, (m / MAX_GAUGE_M) * 100));
 
-  // Scale Elevation Cross-Section (ASL)
   const maxAsl = Math.max(result.eStreetNodeM, result.eRiverProjectedM, 25);
   const aslPct = (m: number) => Math.min(100, Math.max(4, (m / maxAsl) * 100));
 
@@ -304,14 +302,14 @@ function BuntunVisualChart({
     source === "PAGASA-CRBFFWC"
       ? "LIVE PAGASA"
       : source === "OPEN-METEO-GLOFAS"
-        ? `RIVER FLOW MODEL${buntun?.dischargeM3s ? ` · ${buntun.dischargeM3s.toLocaleString()} m³/s` : ""}`
+        ? `RIVER FLOW${buntun?.dischargeM3s ? ` · ${buntun.dischargeM3s.toLocaleString()} m³/s` : ""}`
         : "NORMAL BASELINE";
 
   return (
-    <div className="panel-elevated flex flex-col justify-between gap-4 p-4">
+    <div className="panel-elevated flex flex-col justify-between gap-4 p-3.5 sm:p-4">
       {/* Chart 1: Buntun Bridge Station 11 Water Level vs PAGASA Thresholds */}
       <div>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-xs font-semibold">
             {showTechDetails
               ? "Buntun Bridge Stage (PAGASA Station 11)"
@@ -339,7 +337,6 @@ function BuntunVisualChart({
                   background: "var(--color-primary)",
                 }}
               />
-              {/* Threshold markers at 11m, 12m, 13m */}
               <ThresholdMarker leftPct={pct(BUNTUN_STATION.alertM)} color="var(--color-risk-watch)" />
               <ThresholdMarker leftPct={pct(BUNTUN_STATION.alarmM)} color="var(--color-risk-danger)" />
               <ThresholdMarker leftPct={pct(BUNTUN_STATION.criticalM)} color="var(--color-risk-critical)" />
@@ -383,7 +380,7 @@ function BuntunVisualChart({
         </div>
 
         {/* Threshold Legend */}
-        <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-muted-foreground">
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-muted-foreground">
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--color-risk-watch)" }} />
             Alert 11.0m
@@ -401,7 +398,7 @@ function BuntunVisualChart({
 
       {/* Chart 2: Elevation Head Comparison (Street Ground vs Projected River Surface) */}
       <div className="border-t border-border pt-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="text-xs font-semibold">
             {showTechDetails
               ? "Elevation Comparison (Meters Above Sea Level)"
