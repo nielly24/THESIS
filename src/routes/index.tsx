@@ -28,17 +28,28 @@ function DashboardPage() {
     setMounted(true);
   }, []);
 
-  // Normalize uncalibrated mock peaks to match NodePanel's DEM-calibrated baseline
+  // Normalize uncalibrated mock peaks and align live depth thresholds with spatial analysis
   const calibratedStatuses = statuses.map((s) => {
     const hasLive = Boolean(s.latest) && (telemetryByNode[s.node.node_id]?.length ?? 0) > 0;
     const currentCm = hasLive ? s.waterLevelCm : 0;
     const peakCm = currentCm;
+
+    const liveRisk: RiskLevel = !hasLive
+      ? "safe"
+      : currentCm >= 80
+        ? "critical"
+        : currentCm >= 50
+          ? "danger"
+          : currentCm >= 25
+            ? "warn"
+            : s.risk;
+
     return {
       ...s,
       waterLevelCm: currentCm,
       peakForecastCm: peakCm,
-      risk: hasLive ? s.risk : ("safe" as const),
-      forecastRisk: hasLive ? s.risk : ("safe" as const),
+      risk: liveRisk,
+      forecastRisk: liveRisk,
     };
   });
 
