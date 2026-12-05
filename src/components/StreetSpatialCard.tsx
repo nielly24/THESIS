@@ -620,19 +620,48 @@ function BuntunVisualSection({
           </div>
 
           <svg viewBox="0 0 430 175" className="my-1.5 w-full" aria-label={`Street at ${streetM}m versus river at ${riverAslM}m`}>
-            {/* Ground Bank & River Channel */}
-            <polygon
-              points="10,46 125,46 160,124 282,124 317,46 420,46 420,160 10,160"
-              fill="var(--color-muted)"
+            {/* Channel Air Background */}
+            <rect
+              x="10"
+              y="46"
+              width="410"
+              height="114"
+              rx="10"
+              fill="color-mix(in oklch, var(--color-background) 70%, transparent)"
             />
 
-            {/* Road Surface Highlight */}
-            <line x1="10" y1="46" x2="125" y2="46" stroke="var(--color-foreground)" strokeOpacity="0.5" strokeWidth="4" />
+            {/* Ground Bank & Riverbed Cutout */}
+            <polygon
+              points="10,46 125,46 160,126 282,126 317,46 420,46 420,160 10,160"
+              fill="color-mix(in oklch, var(--color-foreground) 12%, var(--color-panel))"
+            />
+
+            {/* Visible Riverbank & Bed Outline */}
+            <polyline
+              fill="none"
+              points="10,46 125,46 160,126 282,126 317,46 420,46"
+              stroke="color-mix(in oklch, var(--color-foreground) 42%, var(--color-border))"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+
+            {/* Left Road Pavement Highlight */}
+            <line
+              x1="10"
+              y1="46"
+              x2="125"
+              y2="46"
+              stroke="var(--color-foreground)"
+              strokeOpacity="0.85"
+              strokeWidth="5"
+              strokeLinecap="round"
+            />
             <text x="16" y="34" className="fill-foreground text-[11px] font-extrabold">
               Street {streetM.toFixed(1)} m above sea
             </text>
 
-            {/* Dashed Street Elevation Line Across Channel */}
+            {/* Dashed Street Elevation Reference Line Across Channel */}
             <line
               x1="125"
               y1="46"
@@ -643,12 +672,27 @@ function BuntunVisualSection({
               strokeDasharray="5 4"
             />
 
-            {/* River Water Polygon */}
+            {/* River Water Polygon + Crisp Outline */}
             <polygon
-              points="144,88 298,88 282,124 160,124"
+              points="144,88 298,88 282,126 160,126"
               fill="#38bdf8"
+              stroke="#0284c7"
+              strokeWidth="1.75"
+              strokeLinejoin="round"
             />
-            <text x="221" y="110" textAnchor="middle" fill="#082f49" className="text-[10.5px] font-extrabold">
+
+            {/* Bright Water Surface Rim */}
+            <line
+              x1="144"
+              y1="88"
+              x2="298"
+              y2="88"
+              stroke="#bae6fd"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+            />
+
+            <text x="221" y="111" textAnchor="middle" fill="#082f49" className="text-[10.5px] font-extrabold">
               River {riverAslM.toFixed(2)} m above sea
             </text>
 
