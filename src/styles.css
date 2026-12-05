@@ -2,16 +2,18 @@
 @source "../src";
 @import "tw-animate-css";
 @import "leaflet/dist/leaflet.css";
-@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap");
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fredoka", "Nunito", ui-sans-serif, system-ui, sans-serif;
+  /* Labels and readouts use .font-mono; a rounded face is friendlier for the public */
+  --font-mono: "Nunito", ui-sans-serif, system-ui, sans-serif;
 
-  --radius-sm: calc(var(--radius) - 6px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 10px);
+  --radius-md: calc(var(--radius) - 4px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 6px);
 
@@ -47,43 +49,41 @@
 }
 
 :root {
-  --radius: 1.25rem; /* Pillowy 20px Bento corners */
+  --radius: 1.75rem;
 
-  /* Light, airy civic weather theme */
-  --background: oklch(0.968 0.012 232);         /* Soft morning sky mist */
-  --foreground: oklch(0.22 0.03 250);           /* Deep slate ink */
+  --background: oklch(0.875 0.045 230);
+  --foreground: oklch(0.25 0.06 260);
 
-  --panel: oklch(0.995 0.004 235);              /* Crisp cloud white */
-  --panel-elevated: oklch(0.955 0.016 232);     /* Soft sky tint */
-  --grid-line: oklch(0.88 0.02 235);
+  --panel: oklch(0.935 0.027 225);
+  --panel-elevated: oklch(0.9 0.042 222);
+  --grid-line: oklch(0.82 0.04 228);
 
-  --card: oklch(0.995 0.004 235);
-  --card-foreground: oklch(0.22 0.03 250);
-  --popover: oklch(0.998 0.003 235);
-  --popover-foreground: oklch(0.22 0.03 250);
+  --card: oklch(0.935 0.027 225);
+  --card-foreground: oklch(0.27 0.06 260);
+  --popover: oklch(0.95 0.022 225);
+  --popover-foreground: oklch(0.27 0.06 260);
 
-  --primary: oklch(0.56 0.16 225);              /* Vibrant river-sky blue */
+  --primary: oklch(0.5 0.16 242);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.93 0.02 232);
-  --secondary-foreground: oklch(0.26 0.03 250);
-  --muted: oklch(0.94 0.015 232);
-  --muted-foreground: oklch(0.48 0.025 245);
-  --accent: oklch(0.91 0.04 215);
-  --accent-foreground: oklch(0.24 0.04 245);
+  --secondary: oklch(0.88 0.055 190);
+  --secondary-foreground: oklch(0.28 0.06 250);
+  --muted: oklch(0.89 0.032 228);
+  --muted-foreground: oklch(0.4 0.05 255);
+  --accent: oklch(0.87 0.07 205);
+  --accent-foreground: oklch(0.27 0.06 250);
 
   --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
 
-  --border: oklch(0.89 0.02 235);
-  --input: oklch(0.92 0.018 235);
-  --ring: oklch(0.56 0.16 225);
+  --border: oklch(0.8 0.06 230);
+  --input: oklch(0.88 0.04 230);
+  --ring: oklch(0.5 0.16 242);
 
-  /* Crisp, cheerful daylight risk colors */
-  --risk-safe: oklch(0.56 0.16 158);            /* Fresh meadow emerald */
-  --risk-watch: oklch(0.68 0.16 82);            /* Warm marigold amber */
-  --risk-warn: oklch(0.63 0.18 52);             /* Bright tangerine */
-  --risk-danger: oklch(0.58 0.21 32);           /* Vivid coral orange */
-  --risk-critical: oklch(0.54 0.23 22);         /* Bold crimson rose */
+  --risk-safe: oklch(0.48 0.13 158);
+  --risk-watch: oklch(0.52 0.11 75);
+  --risk-warn: oklch(0.52 0.15 48);
+  --risk-danger: oklch(0.5 0.19 30);
+  --risk-critical: oklch(0.45 0.18 18);
 }
 
 @layer base {
@@ -97,43 +97,85 @@
 
   body {
     background:
-      radial-gradient(circle at 12% 0%, oklch(0.93 0.04 215 / 0.55), transparent 42%),
-      radial-gradient(circle at 88% 4%, oklch(0.94 0.035 185 / 0.45), transparent 38%),
+      radial-gradient(circle at 10% 0%, oklch(0.81 0.09 220 / 0.75), transparent 40%),
+      radial-gradient(circle at 90% 5%, oklch(0.86 0.07 300 / 0.5), transparent 32%),
+      radial-gradient(circle at 70% 100%, oklch(0.84 0.08 180 / 0.6), transparent 45%),
       var(--color-background);
+    background-attachment: fixed;
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
 
+  h1, h2, h3 {
+    font-family: var(--font-display);
+  }
+
   .font-mono, code, kbd, pre {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, [role="button"], nav a {
+    transition: translate 0.2s, scale 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+      background-color 0.2s, box-shadow 0.2s;
+  }
+  button:hover, [role="button"]:hover, nav a:hover {
+    translate: 0 -2px;
+  }
+  button:active, [role="button"]:active, nav a:active {
+    scale: 0.94;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-ring);
+    outline-offset: 2px;
   }
 }
 
+/* Cards: soft "sticker" look that floats in on load */
 @utility panel {
   background-color: var(--color-panel);
-  border: 1px solid var(--color-border);
+  border: 2px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow:
-    0 10px 30px -12px oklch(0.45 0.06 235 / 0.14),
-    0 2px 6px -2px oklch(0.45 0.05 235 / 0.06);
+    0 5px 0 0 oklch(0.86 0.055 228 / 0.65),
+    0 14px 30px -16px oklch(0.45 0.1 240 / 0.3);
+  animation: rise-in 0.55s cubic-bezier(0.34, 1.4, 0.64, 1) backwards;
 }
 
 @utility panel-elevated {
   background-color: var(--color-panel-elevated);
-  border: 1px solid var(--color-border);
+  border: 2px solid var(--color-border);
   border-radius: var(--radius-md);
 }
 
 @utility grid-bg {
   background-image:
-    radial-gradient(oklch(0.75 0.04 230 / 0.35) 1.25px, transparent 1.25px);
-  background-size: 20px 20px;
+    radial-gradient(oklch(0.72 0.08 225 / 0.35) 1.5px, transparent 1.5px);
+  background-size: 22px 22px;
 }
 
-/* Natural daylight Leaflet styling */
+/* Add "bouncy" to small cards (stat tiles). Not for the map. */
+.bouncy {
+  transition: translate 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.bouncy:hover {
+  translate: 0 -5px;
+}
+
+/* Stat tiles and sibling cards appear one after another */
+.panel:nth-child(2) { animation-delay: 0.08s; }
+.panel:nth-child(3) { animation-delay: 0.16s; }
+.panel:nth-child(4) { animation-delay: 0.24s; }
+
+@keyframes rise-in {
+  from { opacity: 0; translate: 0 18px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
 .leaflet-container {
-  background: oklch(0.93 0.02 225);
+  background: oklch(0.93 0.03 222);
   font-family: var(--font-sans);
 }
 .leaflet-control-attribution,
@@ -141,8 +183,8 @@
   background: var(--color-panel) !important;
   color: var(--color-foreground) !important;
   border-color: var(--color-border) !important;
-  border-radius: 0.75rem !important;
-  box-shadow: 0 4px 12px oklch(0.3 0.04 240 / 0.1) !important;
+  border-radius: 0.9rem !important;
+  box-shadow: 0 3px 0 oklch(0.86 0.055 228 / 0.7) !important;
 }
 
 @keyframes pulse-ring {
@@ -162,10 +204,9 @@
   animation: siren-flash 1s ease-in-out infinite;
 }
 
-/* Lively mascot animations */
 @keyframes gentle-float {
-  0%, 100% { transform: translateY(0px) rotate(0deg); }
-  50% { transform: translateY(-6px) rotate(1.5deg); }
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-8px) rotate(2deg); }
 }
 .animate-float {
   animation: gentle-float 3s ease-in-out infinite;
@@ -182,8 +223,8 @@
 }
 
 @keyframes cloud-drift {
-  0%, 100% { transform: translateX(0px); }
-  50% { transform: translateX(8px); }
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(12px); }
 }
 .animate-drift {
   animation: cloud-drift 6s ease-in-out infinite;
@@ -197,4 +238,21 @@
   transform-origin: center;
   transform-box: fill-box;
   animation: sun-spin 18s linear infinite;
+}
+
+/* Wave strip used inside the mascot banner */
+@keyframes wave-slide {
+  to { background-position-x: 120px; }
+}
+.water-wave {
+  height: 20px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='20'%3E%3Cpath d='M0 10 Q30 0 60 10 T120 10 V20 H0Z' fill='%2338bdf8' fill-opacity='.3'/%3E%3C/svg%3E") repeat-x;
+  animation: wave-slide 5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

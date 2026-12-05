@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { AppShell } from "@/components/AppShell";
+import { HydroBuddy, type BuddyLevel } from "@/components/HydroBuddy";
 import { NodePanel } from "@/components/NodePanel";
-import { WeatherCompanion } from "@/components/WeatherCompanion";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { hasRealTelemetry } from "@/lib/api";
 import { riskColor, riskLabel } from "@/lib/risk";
@@ -73,10 +73,24 @@ function DashboardPage() {
     "safe",
   );
 
+  const anyLive = calibratedStatuses.some((s) => hasRealTelemetry(s.node.node_id));
+
+  const buddyLevel: BuddyLevel = selected
+    ? hasRealTelemetry(selected.node.node_id)
+      ? selected.risk
+      : "nodata"
+    : anyLive
+      ? highestRisk
+      : "nodata";
+
+  const buddyPlace = selected
+    ? `${selected.node.location_name}, Tuguegarao`
+    : "Tuguegarao City";
+
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
       {/* Friendly Mascot Status Banner */}
-      <WeatherCompanion risk={highestRisk} />
+      <HydroBuddy level={buddyLevel} place={buddyPlace} />
 
       {/* Fleet summary */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
@@ -256,7 +270,7 @@ function SummaryCard({
   accent?: string;
 }) {
   return (
-    <div className="panel p-3.5 sm:p-4">
+    <div className="panel bouncy p-3.5 sm:p-4">
       <div className="flex items-center gap-1.5 sm:gap-2">
         <span
           className="inline-block h-2 w-2 shrink-0 rounded-full"
