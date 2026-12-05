@@ -2,14 +2,13 @@
 @source "../src";
 @import "tw-animate-css";
 @import "leaflet/dist/leaflet.css";
-@import url("https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap");
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Fredoka", "Nunito", ui-sans-serif, system-ui, sans-serif;
-  /* Labels and readouts use .font-mono; a rounded face is friendlier for the public */
   --font-mono: "Nunito", ui-sans-serif, system-ui, sans-serif;
 
   --radius-sm: calc(var(--radius) - 10px);
@@ -52,43 +51,90 @@
   --radius: 1.75rem;
 
   --background: oklch(0.935 0.012 85);
-  --foreground: oklch(0.25 0.06 260);
+  --foreground: oklch(0.24 0.055 260);
 
-  --panel: oklch(0.975 0.008 85);
-  --panel-elevated: oklch(0.95 0.012 200);
-  --grid-line: oklch(0.88 0.012 200);
+  --panel: oklch(0.978 0.008 85);
+  --panel-elevated: oklch(0.95 0.014 205);
+  --grid-line: oklch(0.88 0.014 205);
 
-  --card: oklch(0.975 0.008 85);
-  --card-foreground: oklch(0.27 0.06 260);
-  --popover: oklch(0.98 0.006 85);
-  --popover-foreground: oklch(0.27 0.06 260);
+  --card: oklch(0.978 0.008 85);
+  --card-foreground: oklch(0.25 0.055 260);
+  --popover: oklch(0.985 0.006 85);
+  --popover-foreground: oklch(0.25 0.055 260);
 
   --primary: oklch(0.5 0.16 242);
   --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.93 0.025 185);
   --secondary-foreground: oklch(0.28 0.06 250);
   --muted: oklch(0.935 0.01 90);
-  --muted-foreground: oklch(0.4 0.05 255);
+  --muted-foreground: oklch(0.42 0.045 255);
   --accent: oklch(0.92 0.03 200);
   --accent-foreground: oklch(0.27 0.06 250);
 
   --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
 
-  --border: oklch(0.88 0.015 200);
-  --input: oklch(0.93 0.01 200);
+  --border: oklch(0.88 0.016 205);
+  --input: oklch(0.93 0.012 205);
   --ring: oklch(0.5 0.16 242);
 
   --risk-safe: oklch(0.48 0.13 158);
-  --risk-watch: oklch(0.52 0.11 75);
+  --risk-watch: oklch(0.52 0.12 75);
   --risk-warn: oklch(0.52 0.15 48);
   --risk-danger: oklch(0.5 0.19 30);
   --risk-critical: oklch(0.45 0.18 18);
 }
 
+.dark {
+  --background: oklch(0.18 0.035 255);
+  --foreground: oklch(0.95 0.014 235);
+
+  --panel: oklch(0.23 0.04 252);
+  --panel-elevated: oklch(0.28 0.045 250);
+  --grid-line: oklch(0.34 0.04 248);
+
+  --card: oklch(0.23 0.04 252);
+  --card-foreground: oklch(0.95 0.014 235);
+  --popover: oklch(0.25 0.042 252);
+  --popover-foreground: oklch(0.95 0.014 235);
+
+  --primary: oklch(0.72 0.14 230);
+  --primary-foreground: oklch(0.16 0.03 255);
+  --secondary: oklch(0.29 0.05 215);
+  --secondary-foreground: oklch(0.92 0.02 230);
+  --muted: oklch(0.27 0.035 250);
+  --muted-foreground: oklch(0.75 0.028 240);
+  --accent: oklch(0.31 0.06 225);
+  --accent-foreground: oklch(0.95 0.014 235);
+
+  --destructive: oklch(0.65 0.21 25);
+  --destructive-foreground: oklch(0.99 0 0);
+
+  --border: oklch(0.35 0.045 248);
+  --input: oklch(0.28 0.04 250);
+  --ring: oklch(0.72 0.14 230);
+
+  --risk-safe: oklch(0.75 0.15 158);
+  --risk-watch: oklch(0.81 0.14 82);
+  --risk-warn: oklch(0.77 0.16 52);
+  --risk-danger: oklch(0.71 0.19 30);
+  --risk-critical: oklch(0.67 0.21 20);
+}
+
 @layer base {
   * {
     border-color: var(--color-border);
+  }
+
+  html {
+    font-size: 16.5px;
+    line-height: 1.55;
+  }
+
+  @media (min-width: 640px) {
+    html {
+      font-size: 17.5px;
+    }
   }
 
   html, body, #root {
@@ -103,19 +149,44 @@
     background-attachment: fixed;
     color: var(--color-foreground);
     font-family: var(--font-sans);
+    font-weight: 500;
+    letter-spacing: -0.005em;
     -webkit-font-smoothing: antialiased;
   }
 
-  h1, h2, h3 {
+  .dark body {
+    background:
+      radial-gradient(circle at 12% 0%, oklch(0.26 0.07 240 / 0.65), transparent 45%),
+      radial-gradient(circle at 88% 8%, oklch(0.24 0.06 280 / 0.5), transparent 40%),
+      var(--color-background);
+  }
+
+  h1, h2, h3, .font-display {
     font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: 0.005em;
+    line-height: 1.25;
   }
 
   .font-mono, code, kbd, pre {
     font-family: var(--font-mono);
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+  }
+
+  /* Make big stat readouts use rounded Fredoka numerals to match the sticker cards */
+  .text-xl.font-semibold,
+  .text-2xl.font-semibold,
+  .text-3xl.font-semibold,
+  .text-2xl.font-bold {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: 0.01em;
   }
 
   button, [role="button"], nav a {
+    font-weight: 700;
     transition: translate 0.2s, scale 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
       background-color 0.2s, box-shadow 0.2s;
   }
@@ -141,6 +212,12 @@
     0 5px 0 0 oklch(0.86 0.018 200 / 0.6),
     0 14px 30px -16px oklch(0.45 0.1 240 / 0.3);
   animation: rise-in 0.55s cubic-bezier(0.34, 1.4, 0.64, 1) backwards;
+}
+
+.dark .panel {
+  box-shadow:
+    0 5px 0 0 oklch(0.13 0.03 255 / 0.8),
+    0 14px 30px -16px oklch(0.08 0.02 255 / 0.75);
 }
 
 @utility panel-elevated {
@@ -176,6 +253,13 @@
 .leaflet-container {
   background: oklch(0.93 0.03 222);
   font-family: var(--font-sans);
+  font-size: 0.9rem;
+}
+.dark .leaflet-container {
+  background: oklch(0.16 0.03 255);
+}
+.dark .leaflet-tile-pane {
+  filter: brightness(0.68) invert(1) contrast(2.4) hue-rotate(200deg) saturate(0.35) brightness(0.75);
 }
 .leaflet-control-attribution,
 .leaflet-control-zoom a {
