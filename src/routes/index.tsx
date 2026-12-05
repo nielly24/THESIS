@@ -438,15 +438,6 @@ function EmptyPanel({
           </div>
         </button>
       )}
-
-      <div className="mt-4 rounded-xl border border-border bg-panel-elevated/50 p-3 sm:mt-auto">
-        <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          How it works
-        </div>
-        <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Street sensors send live water levels over LoRa, combined with Open-Meteo rainfall and road elevation to forecast local flooding.
-        </div>
-      </div>
     </div>
   );
 }
