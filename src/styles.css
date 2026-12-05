@@ -2,7 +2,7 @@
 @source "../src";
 @import "tw-animate-css";
 @import "leaflet/dist/leaflet.css";
-@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap");
 
 @custom-variant dark (&:is(.dark *));
 
@@ -47,48 +47,43 @@
 }
 
 :root {
-  --radius: 1.125rem; /* Soft 18px Bento card corners */
+  --radius: 1.25rem; /* Pillowy 20px Bento corners */
 
-  /* Warm twilight-sky theme — calm, inviting, non-intimidating */
-  --background: oklch(0.21 0.025 255);
-  --foreground: oklch(0.97 0.01 245);
+  /* Light, airy civic weather theme */
+  --background: oklch(0.968 0.012 232);         /* Soft morning sky mist */
+  --foreground: oklch(0.22 0.03 250);           /* Deep slate ink */
 
-  --panel: oklch(0.25 0.03 255);
-  --panel-elevated: oklch(0.29 0.035 255);
-  --grid-line: oklch(0.32 0.03 255);
+  --panel: oklch(0.995 0.004 235);              /* Crisp cloud white */
+  --panel-elevated: oklch(0.955 0.016 232);     /* Soft sky tint */
+  --grid-line: oklch(0.88 0.02 235);
 
-  --card: oklch(0.25 0.03 255);
-  --card-foreground: oklch(0.97 0.01 245);
-  --popover: oklch(0.27 0.035 255);
-  --popover-foreground: oklch(0.97 0.01 245);
+  --card: oklch(0.995 0.004 235);
+  --card-foreground: oklch(0.22 0.03 250);
+  --popover: oklch(0.998 0.003 235);
+  --popover-foreground: oklch(0.22 0.03 250);
 
-  --primary: oklch(0.80 0.12 205);          /* Soft sky-aqua */
-  --primary-foreground: oklch(0.20 0.03 250);
-  --secondary: oklch(0.32 0.035 255);
-  --secondary-foreground: oklch(0.97 0.01 245);
-  --muted: oklch(0.30 0.03 255);
-  --muted-foreground: oklch(0.76 0.02 250);
-  --accent: oklch(0.36 0.06 215);
-  --accent-foreground: oklch(0.97 0.01 245);
+  --primary: oklch(0.56 0.16 225);              /* Vibrant river-sky blue */
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.93 0.02 232);
+  --secondary-foreground: oklch(0.26 0.03 250);
+  --muted: oklch(0.94 0.015 232);
+  --muted-foreground: oklch(0.48 0.025 245);
+  --accent: oklch(0.91 0.04 215);
+  --accent-foreground: oklch(0.24 0.04 245);
 
-  --destructive: oklch(0.70 0.19 22);
+  --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
 
-  --border: oklch(0.35 0.035 255 / 0.75);
-  --input: oklch(0.30 0.035 255);
-  --ring: oklch(0.80 0.12 205);
+  --border: oklch(0.89 0.02 235);
+  --input: oklch(0.92 0.018 235);
+  --ring: oklch(0.56 0.16 225);
 
-  /* Soft, friendly pastel-infused status colors */
-  --risk-safe: oklch(0.81 0.14 162);        /* Mint green */
-  --risk-watch: oklch(0.87 0.14 92);        /* Warm honey yellow */
-  --risk-warn: oklch(0.81 0.15 62);         /* Soft tangerine */
-  --risk-danger: oklch(0.74 0.18 35);       /* Warm peach-coral */
-  --risk-critical: oklch(0.68 0.21 22);     /* Soft coral red */
-}
-
-.dark {
-  --background: oklch(0.21 0.025 255);
-  --foreground: oklch(0.97 0.01 245);
+  /* Crisp, cheerful daylight risk colors */
+  --risk-safe: oklch(0.56 0.16 158);            /* Fresh meadow emerald */
+  --risk-watch: oklch(0.68 0.16 82);            /* Warm marigold amber */
+  --risk-warn: oklch(0.63 0.18 52);             /* Bright tangerine */
+  --risk-danger: oklch(0.58 0.21 32);           /* Vivid coral orange */
+  --risk-critical: oklch(0.54 0.23 22);         /* Bold crimson rose */
 }
 
 @layer base {
@@ -101,7 +96,10 @@
   }
 
   body {
-    background-color: var(--color-background);
+    background:
+      radial-gradient(circle at 12% 0%, oklch(0.93 0.04 215 / 0.55), transparent 42%),
+      radial-gradient(circle at 88% 4%, oklch(0.94 0.035 185 / 0.45), transparent 38%),
+      var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -116,7 +114,9 @@
   background-color: var(--color-panel);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: 0 8px 24px -8px oklch(0.12 0.03 255 / 0.45);
+  box-shadow:
+    0 10px 30px -12px oklch(0.45 0.06 235 / 0.14),
+    0 2px 6px -2px oklch(0.45 0.05 235 / 0.06);
 }
 
 @utility panel-elevated {
@@ -127,33 +127,28 @@
 
 @utility grid-bg {
   background-image:
-    radial-gradient(oklch(0.45 0.04 250 / 0.25) 1px, transparent 1px);
+    radial-gradient(oklch(0.75 0.04 230 / 0.35) 1.25px, transparent 1.25px);
   background-size: 20px 20px;
 }
 
-/* Leaflet overrides for soft twilight theme */
+/* Natural daylight Leaflet styling */
 .leaflet-container {
-  background: oklch(0.18 0.025 255);
+  background: oklch(0.93 0.02 225);
   font-family: var(--font-sans);
-}
-.leaflet-tile {
-  filter: brightness(0.78) invert(1) contrast(0.82) hue-rotate(195deg) saturate(0.55) brightness(0.9);
 }
 .leaflet-control-attribution,
 .leaflet-control-zoom a {
   background: var(--color-panel) !important;
-  color: var(--color-muted-foreground) !important;
+  color: var(--color-foreground) !important;
   border-color: var(--color-border) !important;
   border-radius: 0.75rem !important;
-}
-.leaflet-control-zoom a {
-  color: var(--color-foreground) !important;
+  box-shadow: 0 4px 12px oklch(0.3 0.04 240 / 0.1) !important;
 }
 
 @keyframes pulse-ring {
   0% { transform: scale(0.9); opacity: 0.9; }
-  70% { transform: scale(1.6); opacity: 0; }
-  100% { transform: scale(1.6); opacity: 0; }
+  70% { transform: scale(1.65); opacity: 0; }
+  100% { transform: scale(1.65); opacity: 0; }
 }
 .pulse-ring {
   animation: pulse-ring 2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
@@ -161,16 +156,45 @@
 
 @keyframes siren-flash {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+  50% { opacity: 0.55; }
 }
 .siren-flash {
   animation: siren-flash 1s ease-in-out infinite;
 }
 
+/* Lively mascot animations */
 @keyframes gentle-float {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-4px); }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-6px) rotate(1.5deg); }
 }
 .animate-float {
-  animation: gentle-float 3.2s ease-in-out infinite;
+  animation: gentle-float 3s ease-in-out infinite;
+}
+
+@keyframes mascot-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
+}
+.animate-blink {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: mascot-blink 4.2s infinite;
+}
+
+@keyframes cloud-drift {
+  0%, 100% { transform: translateX(0px); }
+  50% { transform: translateX(8px); }
+}
+.animate-drift {
+  animation: cloud-drift 6s ease-in-out infinite;
+}
+
+@keyframes sun-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.animate-sun-spin {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: sun-spin 18s linear infinite;
 }
