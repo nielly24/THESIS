@@ -152,7 +152,7 @@ function ThreatPage() {
         {/* Header */}
         <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
           <div>
-            <h1 className="text-base font-semibold tracking-tight sm:text-lg">
+            <h1 className="font-display text-lg font-semibold tracking-tight sm:text-xl">
               Flood Risk &amp; Threat Index — Tuguegarao City
             </h1>
             <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground sm:text-[10px] sm:tracking-[0.18em]">
@@ -166,12 +166,12 @@ function ThreatPage() {
               </span>
             )}
             {sirenArmed ? (
-              <div className="siren-flash flex items-center gap-2 rounded-full border border-risk-critical bg-risk-critical/15 px-3.5 py-1.5 font-mono text-xs font-bold tracking-widest text-risk-critical sm:px-4 sm:py-2 sm:text-sm">
+              <div className="siren-flash flex items-center gap-2 rounded-full border-2 border-risk-critical bg-risk-critical/15 px-4 py-1.5 font-mono text-xs font-bold tracking-widest text-risk-critical sm:px-4.5 sm:py-2 sm:text-sm">
                 <span className="inline-block h-2 w-2 rounded-full bg-risk-critical" />
                 ALERT ACTIVE
               </div>
             ) : (
-              <div className="flex items-center gap-2 rounded-full border border-border px-3.5 py-1.5 font-mono text-[11px] tracking-widest text-muted-foreground sm:px-4 sm:py-2 sm:text-xs">
+              <div className="flex items-center gap-2 rounded-full border-2 border-border bg-panel px-4 py-1.5 font-mono text-[11px] tracking-widest text-muted-foreground sm:px-4.5 sm:py-2 sm:text-xs">
                 <span className="inline-block h-2 w-2 rounded-full bg-risk-safe" />
                 ALL CLEAR
               </div>
@@ -252,55 +252,117 @@ function ThreatGauge({
   const needle = polar(angle, R - 26);
 
   return (
-    <div className="panel flex flex-col items-center justify-between p-3.5 sm:p-4">
+    <div className="panel bouncy flex flex-col items-center justify-between p-4 sm:p-5">
       <div className="flex w-full items-center justify-between">
-        <h2 className="text-sm font-semibold tracking-tight">City-Wide Flood Risk Score</h2>
-        <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+        <h2 className="font-display text-base font-semibold tracking-tight">
+          City-Wide Flood Risk Score
+        </h2>
+        <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
           Weighted · 0–100
         </span>
       </div>
       <svg
         viewBox="0 0 320 190"
-        className="my-1 w-full max-w-[250px] sm:max-w-[270px]"
+        className="my-1.5 w-full max-w-[260px] sm:max-w-[280px]"
         role="img"
         aria-label={`Threat index ${total} percent, ${label}`}
       >
-        <line x1={CX - R - 14} y1={CY} x2={CX + R + 14} y2={CY} stroke="var(--color-grid-line)" strokeWidth={1} />
-        <path d={arcPath} fill="none" stroke="var(--color-grid-line)" strokeWidth={16} strokeLinecap="round" />
+        <line
+          x1={CX - R - 14}
+          y1={CY}
+          x2={CX + R + 14}
+          y2={CY}
+          stroke="var(--color-grid-line)"
+          strokeWidth={1.5}
+          strokeLinecap="round"
+        />
+        <path
+          d={arcPath}
+          fill="none"
+          stroke="var(--color-grid-line)"
+          strokeWidth={18}
+          strokeLinecap="round"
+        />
         <path
           d={arcPath}
           fill="none"
           stroke={color}
-          strokeWidth={16}
+          strokeWidth={18}
           strokeLinecap="round"
           strokeDasharray={`${(total / 100) * ARC_LEN} ${ARC_LEN}`}
           className={flash ? "siren-flash" : undefined}
         />
         {TICKS.map((v) => {
           const a = 180 - (v / 100) * 180;
-          const o = polar(a, R + 8);
-          const i = polar(a, R + 15);
-          const lp = polar(a, R + 28);
+          const o = polar(a, R + 9);
+          const i = polar(a, R + 16);
+          const lp = polar(a, R + 29);
           return (
             <g key={v}>
-              <line x1={o.x} y1={o.y} x2={i.x} y2={i.y} stroke="var(--color-grid-line)" strokeWidth={1.5} />
-              <text x={lp.x} y={lp.y + 4} textAnchor="middle" fill="var(--color-muted-foreground)" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>
+              <line
+                x1={o.x}
+                y1={o.y}
+                x2={i.x}
+                y2={i.y}
+                stroke="var(--color-grid-line)"
+                strokeWidth={2}
+                strokeLinecap="round"
+              />
+              <text
+                x={lp.x}
+                y={lp.y + 4}
+                textAnchor="middle"
+                fill="var(--color-muted-foreground)"
+                style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}
+              >
                 {v}
               </text>
             </g>
           );
         })}
-        <line x1={CX} y1={CY} x2={needle.x} y2={needle.y} stroke="var(--color-foreground)" strokeWidth={3} strokeLinecap="round" />
-        <circle cx={CX} cy={CY} r={7} fill="var(--color-panel-elevated)" stroke="var(--color-border)" strokeWidth={1.5} />
-        <text x={CX} y={CY - 46} textAnchor="middle" fill="var(--color-foreground)" style={{ fontSize: 44, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+        <line
+          x1={CX}
+          y1={CY}
+          x2={needle.x}
+          y2={needle.y}
+          stroke="var(--color-foreground)"
+          strokeWidth={3.5}
+          strokeLinecap="round"
+        />
+        <circle
+          cx={CX}
+          cy={CY}
+          r={8}
+          fill="var(--color-panel-elevated)"
+          stroke="var(--color-border)"
+          strokeWidth={2}
+        />
+        <text
+          x={CX}
+          y={CY - 46}
+          textAnchor="middle"
+          fill="var(--color-foreground)"
+          style={{ fontSize: 44, fontWeight: 700, fontFamily: "var(--font-display)" }}
+        >
           {total}
           <tspan style={{ fontSize: 18, fill: "var(--color-muted-foreground)" }}>%</tspan>
         </text>
-        <text x={CX} y={CY - 18} textAnchor="middle" fill={color} style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.25em", fontFamily: "var(--font-mono)" }}>
+        <text
+          x={CX}
+          y={CY - 18}
+          textAnchor="middle"
+          fill={color}
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            letterSpacing: "0.22em",
+            fontFamily: "var(--font-mono)",
+          }}
+        >
           {label}
         </text>
       </svg>
-      <div className="grid w-full grid-cols-2 gap-1.5 border-t border-border pt-3 text-center font-mono text-[9px] uppercase tracking-wider text-muted-foreground sm:grid-cols-4 sm:gap-2">
+      <div className="grid w-full grid-cols-2 gap-1.5 border-t border-border pt-3 text-center font-mono text-[9.5px] uppercase tracking-wider text-muted-foreground sm:grid-cols-4 sm:gap-2">
         <span style={{ color: "var(--color-risk-safe)" }}>0–30 Low</span>
         <span style={{ color: "var(--color-risk-watch)" }}>31–70 Elevated</span>
         <span style={{ color: "var(--color-risk-danger)" }}>71–99 High</span>
@@ -332,34 +394,41 @@ function HardwareCard({
   const isLive = Boolean(nodeId);
 
   return (
-    <div className="panel flex flex-col justify-between p-3.5 sm:p-4">
+    <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
       <CardHeader
         title="Street Water Depth Sensor"
         badge={isLive ? `Live · ${nodeId}` : "Dry baseline"}
         weight="40%"
       />
       <div className="mt-3 flex items-end justify-between">
-        <div className="font-mono text-2xl font-semibold tracking-tight sm:text-3xl">
+        <div className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
           {depthM.toFixed(2)}
-          <span className="ml-1 text-sm text-muted-foreground">m</span>
+          <span className="ml-1 font-sans text-sm font-semibold text-muted-foreground">m</span>
         </div>
         <div className="text-right">
-          <div className="font-mono text-base font-semibold sm:text-lg" style={{ color: "var(--color-primary)" }}>
+          <div
+            className="font-display text-lg font-semibold sm:text-xl"
+            style={{ color: "var(--color-primary)" }}
+          >
             {Math.round(score)}
-            <span className="text-xs text-muted-foreground"> / 40 pts</span>
+            <span className="font-sans text-xs font-semibold text-muted-foreground"> / 40 pts</span>
           </div>
         </div>
       </div>
 
-      <div className="my-3 grid grid-cols-2 gap-2 rounded-xl border border-border bg-panel-elevated/50 p-2.5 font-mono text-xs sm:p-3">
+      <div className="panel-elevated my-3 grid grid-cols-2 gap-2 p-3 font-mono text-xs">
         <div className="min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Active Node</div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            Active Node
+          </div>
           <div className="mt-0.5 truncate text-foreground">
             {isLive ? `${nodeId}${locationName ? ` · ${locationName}` : ""}` : "No live packets yet"}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Last Packet</div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            Last Packet
+          </div>
           <div className="mt-0.5 text-foreground">
             {recordedAt
               ? new Date(recordedAt).toLocaleTimeString("en-PH", { hour12: false })
@@ -384,12 +453,18 @@ function CardHeader({ title, badge, weight }: { title: string; badge: string; we
   return (
     <div className="flex flex-wrap items-center justify-between gap-1.5">
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-        <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+        <h3 className="font-display text-base font-semibold tracking-tight">{title}</h3>
+        <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-muted-foreground">
           {badge}
         </span>
       </div>
-      <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--color-primary)" }}>
+      <span
+        className="rounded-full px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider"
+        style={{
+          color: "var(--color-primary)",
+          background: "color-mix(in oklch, var(--color-primary) 12%, transparent)",
+        }}
+      >
         {weight}
       </span>
     </div>
@@ -422,28 +497,38 @@ function NoahCard({
       : "No active flood advisory for Cagayan / Region II"
     : "Baseline normal — no active advisory";
   return (
-    <div className="panel p-4 sm:p-5">
-      <CardHeader
-        title="Project NOAH"
-        badge={liveOk ? "Live advisory" : "Regional status"}
-        weight="15%"
-      />
-      {state.loading && !state.data ? (
-        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
-      ) : state.error ? (
-        <ErrorNote error={state.error} />
-      ) : (
-        <>
-          <div className="mt-3.5 flex items-center gap-2.5 sm:mt-4">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: NOAH_COLOR[state.data!] }} />
-            <span className="font-mono text-xl font-semibold tracking-tight sm:text-2xl" style={{ color: NOAH_COLOR[state.data!] }}>
-              {state.data}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">PAGASA General Flood Advisory · Cagayan Valley</p>
-          <ScoreFooter score={score} max={15} note={note} />
-        </>
-      )}
+    <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
+      <div>
+        <CardHeader
+          title="Project NOAH"
+          badge={liveOk ? "Live advisory" : "Regional status"}
+          weight="15%"
+        />
+        {state.loading && !state.data ? (
+          <div className="mt-4 font-display text-2xl text-muted-foreground">Syncing…</div>
+        ) : state.error ? (
+          <ErrorNote error={state.error} />
+        ) : (
+          <>
+            <div className="mt-3.5 flex items-center gap-2.5 sm:mt-4">
+              <span
+                className="h-3 w-3 rounded-full"
+                style={{ background: NOAH_COLOR[state.data!] }}
+              />
+              <span
+                className="font-display text-xl font-semibold tracking-tight sm:text-2xl"
+                style={{ color: NOAH_COLOR[state.data!] }}
+              >
+                {state.data}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              PAGASA General Flood Advisory · Cagayan Valley
+            </p>
+          </>
+        )}
+      </div>
+      {!state.error && state.data && <ScoreFooter score={score} max={15} note={note} />}
     </div>
   );
 }
@@ -465,28 +550,33 @@ function PagasaCard({
     ? `Live bulletin · ${live!.cycloneName ?? "—"} · ${live!.isFinal ? "final advisory" : "active"}`
     : "Baseline normal — no active typhoon signal";
   return (
-    <div className="panel p-4 sm:p-5">
-      <CardHeader
-        title="PAGASA"
-        badge={liveOk ? "Live bulletin" : "Typhoon signal"}
-        weight="15%"
-      />
-      {state.loading && !state.data ? (
-        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
-      ) : state.error ? (
-        <ErrorNote error={state.error} />
-      ) : (
-        <>
-          <div className="mt-3.5 flex items-center gap-2.5 sm:mt-4">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
-            <span className="font-mono text-xl font-semibold tracking-tight sm:text-2xl" style={{ color }}>
-              {signal > 0 ? `SIGNAL №${signal}` : "NO SIGNAL"}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">Latest public typhoon bulletin</p>
-          <ScoreFooter score={score} max={15} note={note} />
-        </>
-      )}
+    <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
+      <div>
+        <CardHeader
+          title="PAGASA"
+          badge={liveOk ? "Live bulletin" : "Typhoon signal"}
+          weight="15%"
+        />
+        {state.loading && !state.data ? (
+          <div className="mt-4 font-display text-2xl text-muted-foreground">Syncing…</div>
+        ) : state.error ? (
+          <ErrorNote error={state.error} />
+        ) : (
+          <>
+            <div className="mt-3.5 flex items-center gap-2.5 sm:mt-4">
+              <span className="h-3 w-3 rounded-full" style={{ background: color }} />
+              <span
+                className="font-display text-xl font-semibold tracking-tight sm:text-2xl"
+                style={{ color }}
+              >
+                {signal > 0 ? `SIGNAL №${signal}` : "NO SIGNAL"}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">Latest public typhoon bulletin</p>
+          </>
+        )}
+      </div>
+      {!state.error && state.data !== null && <ScoreFooter score={score} max={15} note={note} />}
     </div>
   );
 }
@@ -494,44 +584,50 @@ function PagasaCard({
 function RainCard({ state, score }: { state: Source<RainReading>; score: number }) {
   const data = state.data;
   return (
-    <div className="panel p-4 sm:p-5">
-      <CardHeader title="Open-Meteo" badge="Live rainfall" weight="30%" />
-      {state.loading && !data ? (
-        <div className="mt-4 font-mono text-2xl text-muted-foreground">Syncing…</div>
-      ) : state.error ? (
-        <ErrorNote error={state.error} />
-      ) : (
-        data && (
-          <>
-            <div className="mt-4 grid h-20 grid-cols-3 items-end gap-3 sm:h-24">
-              {data.next3.map((h, i) => (
-                <div key={i} className="flex h-full flex-col items-center justify-end gap-1">
-                  <span className="font-mono text-[10px] text-muted-foreground">{h.probability}%</span>
-                  <div
-                    className="w-full rounded-t-md"
-                    style={{
-                      height: `${Math.max(3, h.probability)}%`,
-                      background: "var(--color-primary)",
-                      opacity: 0.85,
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="mt-1 grid grid-cols-3 gap-3 font-mono text-[10px] text-muted-foreground">
-              {data.next3.map((h, i) => (
-                <span key={i} className="text-center">
-                  {h.hour}
-                </span>
-              ))}
-            </div>
-            <ScoreFooter
-              score={score}
-              max={30}
-              note={`Max next 3h: ${data.maxNext3}% precipitation probability`}
-            />
-          </>
-        )
+    <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
+      <div>
+        <CardHeader title="Open-Meteo" badge="Live rainfall" weight="30%" />
+        {state.loading && !data ? (
+          <div className="mt-4 font-display text-2xl text-muted-foreground">Syncing…</div>
+        ) : state.error ? (
+          <ErrorNote error={state.error} />
+        ) : (
+          data && (
+            <>
+              <div className="mt-4 grid h-20 grid-cols-3 items-end gap-3 sm:h-24">
+                {data.next3.map((h, i) => (
+                  <div key={i} className="flex h-full flex-col items-center justify-end gap-1">
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {h.probability}%
+                    </span>
+                    <div
+                      className="w-full rounded-t-xl transition-all duration-500"
+                      style={{
+                        height: `${Math.max(8, h.probability)}%`,
+                        background: "var(--color-primary)",
+                        opacity: 0.85,
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-1.5 grid grid-cols-3 gap-3 font-mono text-[10px] text-muted-foreground">
+                {data.next3.map((h, i) => (
+                  <span key={i} className="text-center">
+                    {h.hour}
+                  </span>
+                ))}
+              </div>
+            </>
+          )
+        )}
+      </div>
+      {data && (
+        <ScoreFooter
+          score={score}
+          max={30}
+          note={`Max next 3h: ${data.maxNext3}% precipitation probability`}
+        />
       )}
     </div>
   );
@@ -565,23 +661,33 @@ function BreakdownPanel({ breakdown }: { breakdown: ThreatBreakdown }) {
   return (
     <div className="panel p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold tracking-tight">Weighted risk breakdown</h3>
-        <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+        <h3 className="font-display text-base font-semibold tracking-tight">
+          Weighted risk breakdown
+        </h3>
+        <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
           Deterministic · 100 pts total
         </span>
       </div>
       <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:mt-4 sm:grid-cols-2 sm:gap-3 lg:grid-cols-4">
         {rows.map((r) => (
-          <div key={r.label} className="panel-elevated p-3">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{r.label}</div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className="font-mono text-lg font-semibold">{r.score}</span>
-              <span className="font-mono text-[10px] text-muted-foreground">/ {r.weight}</span>
+          <div key={r.label} className="panel-elevated bouncy p-3.5">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              {r.label}
             </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ background: "var(--color-grid-line)" }}>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="font-display text-xl font-semibold">{r.score}</span>
+              <span className="font-mono text-[11px] text-muted-foreground">/ {r.weight}</span>
+            </div>
+            <div
+              className="mt-2.5 h-2 overflow-hidden rounded-full"
+              style={{ background: "var(--color-grid-line)" }}
+            >
               <div
-                className="h-full rounded-full"
-                style={{ width: `${(r.score / r.weight) * 100}%`, background: "var(--color-primary)" }}
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${(r.score / r.weight) * 100}%`,
+                  background: "var(--color-primary)",
+                }}
               />
             </div>
           </div>
