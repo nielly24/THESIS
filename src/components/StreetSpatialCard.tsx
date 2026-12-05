@@ -68,6 +68,16 @@ export function StreetSpatialCard({
   const [loading, setLoading] = useState(false);
   const [showTechDetails, setShowTechDetails] = useState(false);
 
+  // Sync selectedNodeId once live nodes finish loading from Supabase
+  useEffect(() => {
+    if (
+      availableNodes.length > 0 &&
+      !availableNodes.some((n) => n.node_id === selectedNodeId)
+    ) {
+      setSelectedNodeId(availableNodes[0].node_id);
+    }
+  }, [availableNodes, selectedNodeId]);
+
   const activeNode =
     availableNodes.find((n) => n.node_id === selectedNodeId) ?? availableNodes[0];
 
@@ -181,6 +191,9 @@ export function StreetSpatialCard({
           <BuntunVisualSection
             result={result}
             buntun={buntun}
+            availableNodes={availableNodes}
+            selectedNodeId={activeNode.node_id}
+            onSelectNode={setSelectedNodeId}
             locationName={activeNode.location_name}
             netRiverChangeM={netRiverChangeM}
             showTechDetails={showTechDetails}
@@ -287,12 +300,18 @@ export function StreetSpatialCard({
 function BuntunVisualSection({
   result,
   buntun,
+  availableNodes,
+  selectedNodeId,
+  onSelectNode,
   locationName,
   netRiverChangeM,
   showTechDetails,
 }: {
   result: SpatialForecastResult;
   buntun: BuntunLiveResult | null;
+  availableNodes: Node[];
+  selectedNodeId: string;
+  onSelectNode: (id: string) => void;
   locationName: string;
   netRiverChangeM: number;
   showTechDetails: boolean;
@@ -346,12 +365,10 @@ function BuntunVisualSection({
         ? "Live · River Flow Model"
         : "Live · Normal Baseline";
 
-  // Vertical gauge scale (0m -> y=168, 14m -> y=16, height=152)
   const gaugeY = (m: number) =>
     168 - (Math.min(Math.max(m, 0), gaugeMaxM) / gaugeMaxM) * 152;
   const currentGaugeY = gaugeY(currentM);
 
-  // Trend chart scale (0m -> y=148, 14m -> y=14, height=134)
   const chartY = (m: number) =>
     148 - (Math.min(Math.max(m, 0), gaugeMaxM) / gaugeMaxM) * 134;
   const nowX = 240;
@@ -455,7 +472,7 @@ function BuntunVisualSection({
 
       {/* 3-Card Visual Grid: Vertical Gauge + 6h Trend + Street vs River Cross-Section */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[270px_1.15fr_1fr]">
-        {/* Card 1: Water level now (Vertical Thermometer Gauge) */}
+        {/* Card 1: Water level now */}
         <div className="panel-elevated flex flex-col justify-between p-3.5 sm:p-4">
           <div className="text-xs font-bold text-foreground">Water level now</div>
 
@@ -464,13 +481,11 @@ function BuntunVisualSection({
             <text x="24" y={gaugeY(alertM) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">11</text>
             <text x="24" y="170" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">0</text>
 
-            {/* Threshold Zones */}
             <rect x="32" y={gaugeY(14)} width="32" height={gaugeY(criticalM) - gaugeY(14)} rx="3" fill="var(--color-risk-critical)" />
             <rect x="32" y={gaugeY(criticalM)} width="32" height={gaugeY(alarmM) - gaugeY(criticalM)} fill="var(--color-risk-danger)" />
             <rect x="32" y={gaugeY(alarmM)} width="32" height={gaugeY(alertM) - gaugeY(alarmM)} fill="var(--color-risk-watch)" />
             <rect x="32" y={gaugeY(alertM)} width="32" height={168 - gaugeY(alertM)} rx="3" fill="var(--color-risk-safe)" fillOpacity="0.28" />
 
-            {/* Live Water Fill */}
             <rect
               x="32"
               y={currentGaugeY}
@@ -480,13 +495,11 @@ function BuntunVisualSection({
               fill="#38bdf8"
             />
 
-            {/* Zone Labels */}
             <text x="74" y={gaugeY(13.5) + 4} fill="var(--color-risk-critical)" className="text-[10px] font-extrabold">CRITICAL 13 m</text>
             <text x="74" y={gaugeY(12.5) + 4} fill="var(--color-risk-danger)" className="text-[10px] font-extrabold">ALARM 12 m</text>
             <text x="74" y={gaugeY(11.4) + 4} fill="var(--color-risk-watch)" className="text-[10px] font-extrabold">ALERT 11 m</text>
             <text x="74" y={gaugeY(7.6)} fill="var(--color-risk-safe)" className="text-[10px] font-extrabold">NORMAL</text>
 
-            {/* Current Height Callout Tag */}
             <g transform={`translate(72, ${currentGaugeY - 11})`}>
               <polygon points="0,11 9,0 70,0 70,22 9,22" fill="var(--color-foreground)" />
               <text x="39" y="15" textAnchor="middle" fill="var(--color-background)" className="text-[11px] font-extrabold">
@@ -581,13 +594,29 @@ function BuntunVisualSection({
           </p>
         </div>
 
-        {/* Card 3: Street vs. river Cross-Section */}
+        {/* Card 3: Street vs. river Cross-Section with Inline Node Selector */}
         <div className="panel-elevated flex flex-col justify-between p-3.5 sm:p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-bold text-foreground">
-              Street vs. river ({locationName})
-            </div>
-            <span className="font-mono text-[10px] text-muted-foreground">AMSL</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-foreground">Street vs. river</div>
+
+            {availableNodes.length > 1 ? (
+              <select
+                aria-label="Select street node to compare elevation"
+                value={selectedNodeId}
+                onChange={(e) => onSelectNode(e.target.value)}
+                className="rounded-full border border-border bg-panel px-2.5 py-1 font-mono text-[11px] font-bold text-foreground transition-colors hover:border-primary/60"
+              >
+                {availableNodes.map((n) => (
+                  <option key={n.node_id} value={n.node_id}>
+                    {n.location_name} ({n.node_id})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="rounded-full border border-border bg-panel px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                {locationName} · AMSL
+              </span>
+            )}
           </div>
 
           <svg viewBox="0 0 430 175" className="my-1.5 w-full" aria-label={`Street at ${streetM}m versus river at ${riverAslM}m`}>
