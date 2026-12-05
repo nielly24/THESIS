@@ -51,32 +51,32 @@
 :root {
   --radius: 1.75rem;
 
-  --background: oklch(0.875 0.045 230);
+  --background: oklch(0.935 0.012 85);
   --foreground: oklch(0.25 0.06 260);
 
-  --panel: oklch(0.935 0.027 225);
-  --panel-elevated: oklch(0.9 0.042 222);
-  --grid-line: oklch(0.82 0.04 228);
+  --panel: oklch(0.975 0.008 85);
+  --panel-elevated: oklch(0.95 0.012 200);
+  --grid-line: oklch(0.88 0.012 200);
 
-  --card: oklch(0.935 0.027 225);
+  --card: oklch(0.975 0.008 85);
   --card-foreground: oklch(0.27 0.06 260);
-  --popover: oklch(0.95 0.022 225);
+  --popover: oklch(0.98 0.006 85);
   --popover-foreground: oklch(0.27 0.06 260);
 
   --primary: oklch(0.5 0.16 242);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.88 0.055 190);
+  --secondary: oklch(0.93 0.025 185);
   --secondary-foreground: oklch(0.28 0.06 250);
-  --muted: oklch(0.89 0.032 228);
+  --muted: oklch(0.935 0.01 90);
   --muted-foreground: oklch(0.4 0.05 255);
-  --accent: oklch(0.87 0.07 205);
+  --accent: oklch(0.92 0.03 200);
   --accent-foreground: oklch(0.27 0.06 250);
 
   --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
 
-  --border: oklch(0.8 0.06 230);
-  --input: oklch(0.88 0.04 230);
+  --border: oklch(0.88 0.015 200);
+  --input: oklch(0.93 0.01 200);
   --ring: oklch(0.5 0.16 242);
 
   --risk-safe: oklch(0.48 0.13 158);
@@ -97,9 +97,8 @@
 
   body {
     background:
-      radial-gradient(circle at 10% 0%, oklch(0.81 0.09 220 / 0.75), transparent 40%),
-      radial-gradient(circle at 90% 5%, oklch(0.86 0.07 300 / 0.5), transparent 32%),
-      radial-gradient(circle at 70% 100%, oklch(0.84 0.08 180 / 0.6), transparent 45%),
+      radial-gradient(circle at 10% 0%, oklch(0.92 0.035 210 / 0.5), transparent 40%),
+      radial-gradient(circle at 90% 5%, oklch(0.93 0.03 60 / 0.4), transparent 35%),
       var(--color-background);
     background-attachment: fixed;
     color: var(--color-foreground);
@@ -139,7 +138,7 @@
   border: 2px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow:
-    0 5px 0 0 oklch(0.86 0.055 228 / 0.65),
+    0 5px 0 0 oklch(0.86 0.018 200 / 0.6),
     0 14px 30px -16px oklch(0.45 0.1 240 / 0.3);
   animation: rise-in 0.55s cubic-bezier(0.34, 1.4, 0.64, 1) backwards;
 }
@@ -184,7 +183,7 @@
   color: var(--color-foreground) !important;
   border-color: var(--color-border) !important;
   border-radius: 0.9rem !important;
-  box-shadow: 0 3px 0 oklch(0.86 0.055 228 / 0.7) !important;
+  box-shadow: 0 3px 0 oklch(0.86 0.018 200 / 0.7) !important;
 }
 
 @keyframes pulse-ring {

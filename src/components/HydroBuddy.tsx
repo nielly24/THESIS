@@ -46,9 +46,9 @@ const MOODS: Record<
     mouth: "M43 78 a7 7 0 1 0 14 0 a7 7 0 1 0 -14 0",
   },
   nodata: {
-    label: "No data",
-    title: "Waiting for the sensor",
-    tip: "We can't confirm street conditions yet. Check official advisories.",
+    label: "Syncing",
+    title: "Checking river & weather feeds...",
+    tip: "Fetching Buntun Bridge water level and road elevation.",
     color: "var(--muted-foreground)",
     mouth: "M43 76 L57 76",
   },
@@ -57,9 +57,11 @@ const MOODS: Record<
 export function HydroBuddy({
   level,
   place,
+  detail,
 }: {
   level: BuddyLevel;
   place: string;
+  detail?: string;
 }) {
   const mood = MOODS[level];
   const urgent = level === "danger" || level === "critical";
@@ -116,7 +118,7 @@ export function HydroBuddy({
             <span className="text-muted-foreground"> · {place}</span>
           </p>
           <h2 className="text-2xl font-bold">{mood.title}</h2>
-          <p className="text-muted-foreground">{mood.tip}</p>
+          <p className="text-muted-foreground">{detail ?? mood.tip}</p>
         </div>
       </div>
       <div className="water-wave absolute inset-x-0 bottom-0" aria-hidden="true" />

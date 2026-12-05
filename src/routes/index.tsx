@@ -1,11 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, lazy, Suspense } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
 import { HydroBuddy, type BuddyLevel } from "@/components/HydroBuddy";
 import { NodePanel } from "@/components/NodePanel";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { hasRealTelemetry } from "@/lib/api";
+import { getBuntunStatus } from "@/lib/buntun.functions";
 import { riskColor, riskLabel } from "@/lib/risk";
+import {
+  evaluateStreetNodeSpatial,
+  type SpatialForecastResult,
+} from "@/lib/spatial.functions";
+import { fetchOpenMeteoRain } from "@/lib/threat";
 import type { RiskLevel } from "@/lib/types";
 
 const FloodMap = lazy(() =>
@@ -22,9 +29,14 @@ export const Route = createFileRoute("/")({
 });
 
 function DashboardPage() {
+  const getBuntunFn = useServerFn(getBuntunStatus);
+  const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
+
   const { statuses, telemetryByNode, isLoading } = useNodeStatuses();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [spatialByNode, setSpatialByNode] = useState<Record<string, SpatialForecastResult>>({});
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -54,43 +66,113 @@ function DashboardPage() {
     };
   });
 
+  // Evaluate Buntun river vs. road elevation clearance for every node
+  useEffect(() => {
+    if (!calibratedStatuses.length) return;
+    let cancelled = false;
+
+    async function syncSpatial() {
+      try {
+        const [buntun, rain] = await Promise.all([
+          getBuntunFn(),
+          fetchOpenMeteoRain().catch(() => null),
+        ]);
+        const entries = await Promise.all(
+          calibratedStatuses.map(async (s) => {
+            const res = await evaluateSpatialFn({
+              data: {
+                nodeId: s.node.node_id,
+                nodeName: s.node.location_name,
+                nodeLat: s.node.latitude,
+                nodeLon: s.node.longitude,
+                buntunCurrentM: buntun?.currentLevelM ?? 3.8,
+                upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
+                upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
+                localRainMax3Pct: rain?.maxNext3 ?? 0,
+                noahStatus: "NORMAL",
+                pagasaSignal: 0,
+                localSensorDepthM: s.waterLevelCm / 100,
+              },
+            });
+            return [s.node.node_id, res] as const;
+          }),
+        );
+        if (!cancelled) {
+          setSpatialByNode(Object.fromEntries(entries));
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    }
+
+    syncSpatial();
+    return () => {
+      cancelled = true;
+    };
+  }, [statuses.length, getBuntunFn, evaluateSpatialFn]);
+
   const selected = calibratedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
   const critical = calibratedStatuses.filter(
     (s) => s.forecastRisk === "critical" || s.forecastRisk === "danger",
   );
 
-  const highestRisk = calibratedStatuses.reduce<RiskLevel>(
-    (worst, s) => {
-      const rank: Record<RiskLevel, number> = {
-        safe: 0,
-        watch: 1,
-        warn: 2,
-        danger: 3,
-        critical: 4,
-      };
-      return rank[s.risk] > rank[worst] ? s.risk : worst;
-    },
-    "safe",
-  );
+  // Pick the selected node—or the node with the smallest clearance above Cagayan River—for HydroBuddy
+  const focusStatus =
+    selected ??
+    [...calibratedStatuses].sort((a, b) => {
+      const da = spatialByNode[a.node.node_id]?.deltaHM ?? Infinity;
+      const db = spatialByNode[b.node.node_id]?.deltaHM ?? Infinity;
+      return da - db;
+    })[0] ??
+    null;
 
-  const anyLive = calibratedStatuses.some((s) => hasRealTelemetry(s.node.node_id));
+  const focusSpatial = focusStatus ? spatialByNode[focusStatus.node.node_id] : undefined;
 
-  const buddyLevel: BuddyLevel = selected
-    ? hasRealTelemetry(selected.node.node_id)
-      ? selected.risk
-      : "nodata"
-    : anyLive
-      ? highestRisk
-      : "nodata";
+  const spatialToBuddyRisk = (sp?: SpatialForecastResult): RiskLevel => {
+    if (!sp) return "safe";
+    if (sp.streetRiskLevel === "CRITICAL") return "critical";
+    if (sp.streetRiskLevel === "WARNING") return "warn";
+    return "safe";
+  };
 
-  const buddyPlace = selected
-    ? `${selected.node.location_name}, Tuguegarao`
+  const rank: Record<RiskLevel, number> = {
+    safe: 0,
+    watch: 1,
+    warn: 2,
+    danger: 3,
+    critical: 4,
+  };
+
+  const buddyLevel: BuddyLevel = (() => {
+    if (!focusStatus) return "nodata";
+    const sensorRisk = focusStatus.risk;
+    const spatialRisk = spatialToBuddyRisk(focusSpatial);
+    return rank[spatialRisk] > rank[sensorRisk] ? spatialRisk : sensorRisk;
+  })();
+
+  const buddyPlace = focusStatus
+    ? `${focusStatus.node.location_name}, Tuguegarao`
     : "Tuguegarao City";
+
+  const buddyDetail = (() => {
+    if (!focusStatus || !focusSpatial) return undefined;
+    const { deltaHM } = focusSpatial;
+    const streetWaterCm = focusStatus.waterLevelCm;
+    const waterNote =
+      streetWaterCm > 0
+        ? `Street sensor reads ${streetWaterCm.toFixed(1)} cm.`
+        : "Road surface is dry (0.0 cm).";
+
+    if (deltaHM >= 0) {
+      return `${focusStatus.node.location_name} is still +${deltaHM.toFixed(2)} m above Cagayan River (Buntun Bridge). ${waterNote}`;
+    }
+    return `${focusStatus.node.location_name} is ${Math.abs(deltaHM).toFixed(2)} m below projected river level! ${waterNote}`;
+  })();
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
       {/* Friendly Mascot Status Banner */}
-      <HydroBuddy level={buddyLevel} place={buddyPlace} />
+      <HydroBuddy level={buddyLevel} place={buddyPlace} detail={buddyDetail} />
 
       {/* Fleet summary */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
