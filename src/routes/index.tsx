@@ -67,6 +67,28 @@ function scoreToRiskLevel(total: number, currentCm: number): RiskLevel {
   return "safe";
 }
 
+function nodeBarangayName(nodeId: string): string {
+  const prefix = nodeId.split("-")[0]?.trim();
+  if (prefix && /^[a-zA-Z]+$/.test(prefix)) {
+    return prefix.charAt(0).toUpperCase() + prefix.slice(1).toLowerCase();
+  }
+  return "Linao";
+}
+
+function formatBarangayScope(
+  statuses: Array<{ node: { node_id: string } }>,
+): string {
+  const names = new Set(statuses.map((s) => nodeBarangayName(s.node.node_id)));
+  if (names.size === 1) {
+    const [brgy] = [...names];
+    return `Barangay ${brgy}, Tuguegarao`;
+  }
+  if (names.size > 1) {
+    return `Brgy. ${[...names].join(" & ")}, Tuguegarao`;
+  }
+  return "Barangay Linao, Tuguegarao";
+}
+
 function DashboardPage() {
   const getBuntunFn = useServerFn(getBuntunStatus);
   const getNoahFn = useServerFn(getNoahStatus);
@@ -78,7 +100,6 @@ function DashboardPage() {
   const [mounted, setMounted] = useState(false);
   const [spatialByNode, setSpatialByNode] = useState<Record<string, SpatialForecastResult>>({});
 
-  // Live regional feeds shared between spatial evaluation, threat index, and HydroBuddy
   const [buntunCurrentM, setBuntunCurrentM] = useState<number | undefined>(undefined);
   const [rainMaxPct, setRainMaxPct] = useState<number>(0);
   const [noahStatus, setNoahStatus] = useState<NoahStatus>("NORMAL");
@@ -88,7 +109,6 @@ function DashboardPage() {
     setMounted(true);
   }, []);
 
-  // Compute hybrid Threat Index (with sensor override) per node
   const breakdownByNode: Record<string, ThreatBreakdown> = {};
   const calibratedStatuses = statuses.map((s) => {
     const hasLive = hasRealTelemetry(s.node.node_id);
@@ -120,9 +140,21 @@ function DashboardPage() {
     };
   });
 
+  // Rank all nodes from highest risk / lowest river clearance to safest
+  const rankedStatuses = [...calibratedStatuses].sort((a, b) => {
+    const scoreA = breakdownByNode[a.node.node_id]?.total ?? 0;
+    const scoreB = breakdownByNode[b.node.node_id]?.total ?? 0;
+    if (scoreB !== scoreA) return scoreB - scoreA;
+
+    if (b.waterLevelCm !== a.waterLevelCm) return b.waterLevelCm - a.waterLevelCm;
+
+    const da = spatialByNode[a.node.node_id]?.deltaHM ?? Infinity;
+    const db = spatialByNode[b.node.node_id]?.deltaHM ?? Infinity;
+    return da - db;
+  });
+
   const nodeIdsKey = statuses.map((s) => s.node.node_id).join(",");
 
-  // Evaluate Buntun river vs. road elevation clearance and sync regional feeds
   useEffect(() => {
     if (!calibratedStatuses.length) return;
     let cancelled = false;
@@ -182,27 +214,18 @@ function DashboardPage() {
     };
   }, [nodeIdsKey, getBuntunFn, getNoahFn, getPagasaFn, evaluateSpatialFn]);
 
-  const selected = calibratedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
-  const critical = calibratedStatuses.filter(
+  const selected = rankedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
+  const critical = rankedStatuses.filter(
     (s) => s.forecastRisk === "critical" || s.forecastRisk === "danger",
   );
+  const barangayScope = formatBarangayScope(rankedStatuses);
+  const highestRiskNode = rankedStatuses[0] ?? null;
 
-  // Pick the user-selected node—or the node with the highest threat / lowest river clearance
-  const focusStatus =
-    selected ??
-    [...calibratedStatuses].sort((a, b) => {
-      const scoreA = breakdownByNode[a.node.node_id]?.total ?? 0;
-      const scoreB = breakdownByNode[b.node.node_id]?.total ?? 0;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-
-      const da = spatialByNode[a.node.node_id]?.deltaHM ?? Infinity;
-      const db = spatialByNode[b.node.node_id]?.deltaHM ?? Infinity;
-      return da - db;
-    })[0] ??
-    null;
-
-  const focusSpatial = focusStatus ? spatialByNode[focusStatus.node.node_id] : undefined;
-  const focusBreakdown = focusStatus ? breakdownByNode[focusStatus.node.node_id] : undefined;
+  const minFleetClearanceM = rankedStatuses.reduce<number | undefined>((min, s) => {
+    const d = spatialByNode[s.node.node_id]?.deltaHM;
+    if (typeof d !== "number") return min;
+    return min === undefined || d < min ? d : min;
+  }, undefined);
 
   const spatialToBuddyRisk = (sp?: SpatialForecastResult): RiskLevel => {
     if (!sp) return "safe";
@@ -219,63 +242,173 @@ function DashboardPage() {
     critical: 4,
   };
 
+  const targetNode = selected ?? highestRiskNode;
+  const targetSpatial = targetNode ? spatialByNode[targetNode.node.node_id] : undefined;
+  const targetBreakdown = targetNode ? breakdownByNode[targetNode.node.node_id] : undefined;
+
   const buddyLevel: BuddyLevel = (() => {
-    if (!focusStatus) return "nodata";
-    const sensorRisk = focusStatus.risk;
-    const spatialRisk = spatialToBuddyRisk(focusSpatial);
+    if (!rankedStatuses.length || !targetNode) return "nodata";
+    const sensorRisk = targetNode.risk;
+    const spatialRisk = spatialToBuddyRisk(targetSpatial);
     return rank[spatialRisk] > rank[sensorRisk] ? spatialRisk : sensorRisk;
   })();
 
-  const buddyPlace = focusStatus
-    ? `${focusStatus.node.location_name}, Tuguegarao`
-    : "Tuguegarao City";
+  const buddyPlace = selected
+    ? `${selected.node.location_name}, Brgy. ${nodeBarangayName(selected.node.node_id)}`
+    : barangayScope;
+
+  const buddyOverrideReason = (() => {
+    if (!targetBreakdown?.overrideReason || !targetNode) return null;
+    return selected
+      ? targetBreakdown.overrideReason
+      : `${targetNode.node.location_name}: ${targetBreakdown.overrideReason}`;
+  })();
 
   const buddyDetail = (() => {
-    if (!focusStatus) return undefined;
-    if (focusBreakdown?.overrideReason) {
-      return `Sensor override active (${focusBreakdown.overrideReason}) at ${focusStatus.node.location_name}.`;
-    }
-    if (!focusSpatial) return undefined;
+    if (!rankedStatuses.length) return undefined;
 
-    const { deltaHM } = focusSpatial;
-    const streetWaterCm = focusStatus.waterLevelCm;
-    const waterNote =
-      streetWaterCm > 0
-        ? `Street sensor reads ${streetWaterCm.toFixed(1)} cm.`
-        : "Road surface is dry (0.0 cm).";
+    if (selected) {
+      if (targetBreakdown?.overrideReason) {
+        return `Sensor override active (${targetBreakdown.overrideReason}) at ${selected.node.location_name}.`;
+      }
+      if (!targetSpatial) return undefined;
 
-    if (deltaHM >= 0) {
-      return `${focusStatus.node.location_name} is still +${deltaHM.toFixed(2)} m above Cagayan River (Buntun Bridge). ${waterNote}`;
+      const { deltaHM } = targetSpatial;
+      const streetWaterCm = selected.waterLevelCm;
+      const waterNote =
+        streetWaterCm > 0
+          ? `Street sensor reads ${streetWaterCm.toFixed(1)} cm.`
+          : "Road surface is dry (0.0 cm).";
+
+      if (deltaHM >= 0) {
+        return `${selected.node.location_name} is still +${deltaHM.toFixed(2)} m above Cagayan River (Buntun Bridge). ${waterNote}`;
+      }
+      return `${selected.node.location_name} is ${Math.abs(deltaHM).toFixed(2)} m below projected river level! ${waterNote}`;
     }
-    return `${focusStatus.node.location_name} is ${Math.abs(deltaHM).toFixed(2)} m below projected river level! ${waterNote}`;
+
+    const riverNote =
+      typeof buntunCurrentM === "number"
+        ? `Cagayan River at Buntun Bridge is at ${buntunCurrentM.toFixed(2)} m.`
+        : "";
+    if (buddyOverrideReason) {
+      return `Sensor override active (${buddyOverrideReason}). Tap the affected node below for street details.`;
+    }
+    const floodedCount = rankedStatuses.filter((s) => s.waterLevelCm > 0).length;
+    if (floodedCount === 0) {
+      return `Monitoring ${rankedStatuses.length} active street nodes in ${barangayScope}. ${riverNote} All monitored roads are dry.`;
+    }
+    return `${floodedCount} of ${rankedStatuses.length} monitored streets in ${barangayScope} reporting water buildup. ${riverNote}`;
   })();
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
-      {/* Live AI-Enhanced Mascot Status Banner */}
+      {/* 1. MOST IMPORTANT: Live AI Mascot Status & Dialect Briefing */}
       <HydroBuddy
         level={buddyLevel}
         place={buddyPlace}
         detail={buddyDetail}
-        threatScore={focusBreakdown?.total}
-        overrideReason={focusBreakdown?.overrideReason ?? null}
-        depthM={focusStatus ? focusStatus.waterLevelCm / 100 : 0}
+        threatScore={targetBreakdown?.total}
+        overrideReason={buddyOverrideReason}
+        depthM={targetNode ? targetNode.waterLevelCm / 100 : 0}
         rainMaxPct={rainMaxPct}
         buntunCurrentM={buntunCurrentM}
-        clearanceM={focusSpatial?.deltaHM}
-        activeNodeName={focusStatus?.node.location_name ?? null}
+        clearanceM={selected ? targetSpatial?.deltaHM : minFleetClearanceM}
+        activeNodeName={selected ? selected.node.location_name : null}
       />
 
-      {/* Fleet summary */}
+      {/* 2. ONE-TAP STREET SELECTOR BAR (Solves mobile scrolling & overlapping map pins) */}
+      {rankedStatuses.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <button
+            type="button"
+            onClick={() => setSelectedId(null)}
+            className={`shrink-0 rounded-full border px-3 py-1.5 font-mono text-xs transition-colors ${
+              selectedId === null
+                ? "border-primary bg-primary/15 font-semibold text-foreground"
+                : "border-border bg-panel text-muted-foreground hover:border-primary/40 hover:text-foreground"
+            }`}
+          >
+            All ({rankedStatuses.length})
+          </button>
+
+          {rankedStatuses.map((s) => {
+            const active = selectedId === s.node.node_id;
+            return (
+              <button
+                key={s.node.node_id}
+                type="button"
+                onClick={() => setSelectedId(active ? null : s.node.node_id)}
+                className={`flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                  active
+                    ? "border-primary bg-primary/15 font-semibold text-foreground"
+                    : "border-border bg-panel text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                }`}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ background: riskColor[s.risk] }}
+                />
+                <span>{s.node.location_name}</span>
+                <span className="font-mono text-[11px] opacity-80">
+                  {s.waterLevelCm.toFixed(0)}cm
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 3. PRIMARY WORKSPACE: Ranked Node List / Inspector FIRST on mobile, Side-by-Side on desktop */}
+      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-[1fr_420px]">
+        {/* Ranked Street Nodes / Selected Node Inspector (order-1 on mobile, order-2 on desktop) */}
+        <div className="order-1 h-auto lg:order-2 lg:h-[560px]">
+          {selected ? (
+            <NodePanel
+              status={selected}
+              telemetry={telemetryByNode[selected.node.node_id] ?? []}
+              onClose={() => setSelectedId(null)}
+            />
+          ) : (
+            <RankedNodesPanel
+              statuses={rankedStatuses}
+              spatialByNode={spatialByNode}
+              breakdownByNode={breakdownByNode}
+              onSelect={setSelectedId}
+            />
+          )}
+        </div>
+
+        {/* Interactive Flood Map (order-2 on mobile, order-1 on desktop) */}
+        <div className="panel grid-bg relative order-2 h-[290px] overflow-hidden sm:h-[420px] lg:order-1 lg:h-[560px]">
+          {mounted ? (
+            <Suspense fallback={<MapFallback />}>
+              {isLoading ? (
+                <MapFallback />
+              ) : (
+                <FloodMap
+                  statuses={rankedStatuses}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
+                />
+              )}
+            </Suspense>
+          ) : (
+            <MapFallback />
+          )}
+          <MapLegend />
+        </div>
+      </div>
+
+      {/* 4. Fleet KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
         <SummaryCard
           label="Active nodes"
-          value={calibratedStatuses.length.toString()}
+          value={rankedStatuses.length.toString()}
           sub="Reporting"
         />
         <SummaryCard
           label="Under watch"
-          value={calibratedStatuses.filter((s) => s.risk !== "safe").length.toString()}
+          value={rankedStatuses.filter((s) => s.risk !== "safe").length.toString()}
           sub="Elevated water level"
           accent="var(--color-risk-watch)"
         />
@@ -293,42 +426,7 @@ function DashboardPage() {
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-[1fr_420px]">
-        {/* Map */}
-        <div className="panel grid-bg relative h-[340px] overflow-hidden sm:h-[460px] lg:h-[560px]">
-          {mounted ? (
-            <Suspense fallback={<MapFallback />}>
-              {isLoading ? (
-                <MapFallback />
-              ) : (
-                <FloodMap
-                  statuses={calibratedStatuses}
-                  selectedId={selectedId}
-                  onSelect={setSelectedId}
-                />
-              )}
-            </Suspense>
-          ) : (
-            <MapFallback />
-          )}
-          <MapLegend />
-        </div>
-
-        {/* Side panel */}
-        <div className="h-auto lg:h-[560px]">
-          {selected ? (
-            <NodePanel
-              status={selected}
-              telemetry={telemetryByNode[selected.node.node_id] ?? []}
-              onClose={() => setSelectedId(null)}
-            />
-          ) : (
-            <EmptyPanel statuses={calibratedStatuses} onSelect={setSelectedId} />
-          )}
-        </div>
-      </div>
-
-      {/* Node fleet — Mobile Card List (< md) + Desktop Table (>= md) */}
+      {/* 5. Detailed Node Fleet Telemetry Table */}
       <div className="panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-border p-3.5 sm:p-4">
           <h2 className="text-sm font-semibold">Node fleet</h2>
@@ -337,9 +435,8 @@ function DashboardPage() {
           </span>
         </div>
 
-        {/* Mobile stacked cards */}
         <div className="divide-y divide-border md:hidden">
-          {calibratedStatuses.map((s) => (
+          {rankedStatuses.map((s) => (
             <button
               key={s.node.node_id}
               type="button"
@@ -374,7 +471,6 @@ function DashboardPage() {
           ))}
         </div>
 
-        {/* Desktop table */}
         <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-sm">
             <thead className="bg-panel-elevated/50 text-[11px] uppercase tracking-wider text-muted-foreground">
@@ -388,7 +484,7 @@ function DashboardPage() {
               </tr>
             </thead>
             <tbody>
-              {calibratedStatuses.map((s) => (
+              {rankedStatuses.map((s) => (
                 <tr
                   key={s.node.node_id}
                   className={`cursor-pointer border-t border-border transition-colors hover:bg-panel-elevated/70 ${
@@ -411,6 +507,121 @@ function DashboardPage() {
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function RankedNodesPanel({
+  statuses,
+  spatialByNode,
+  breakdownByNode,
+  onSelect,
+}: {
+  statuses: ReturnType<typeof useNodeStatuses>["statuses"];
+  spatialByNode: Record<string, SpatialForecastResult>;
+  breakdownByNode: Record<string, ThreatBreakdown>;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div className="panel flex h-full flex-col overflow-hidden p-4 sm:p-5">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+            Street Risk Ranking
+          </div>
+          <h2 className="mt-0.5 text-base font-semibold tracking-tight sm:text-lg">
+            All Monitored Nodes ({statuses.length})
+          </h2>
+        </div>
+        <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          Tap to inspect
+        </span>
+      </div>
+
+      <p className="mt-1 text-xs text-muted-foreground">
+        Ranked by live flood threat, water depth, and clearance above Cagayan River.
+      </p>
+
+      <div className="mt-3.5 flex flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+        {statuses.length === 0 ? (
+          <div className="panel-elevated p-4 text-xs text-muted-foreground">
+            Syncing street nodes…
+          </div>
+        ) : (
+          statuses.map((s, idx) => {
+            const spatial = spatialByNode[s.node.node_id];
+            const breakdown = breakdownByNode[s.node.node_id];
+            const clearance = spatial?.deltaHM;
+
+            return (
+              <button
+                key={s.node.node_id}
+                type="button"
+                onClick={() => onSelect(s.node.node_id)}
+                className="panel-elevated group cursor-pointer p-3.5 text-left transition-all hover:border-primary/60 active:scale-[0.99]"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-panel font-mono text-[10px] font-bold text-muted-foreground">
+                        #{idx + 1}
+                      </span>
+                      <span className="truncate text-sm font-semibold text-foreground group-hover:text-primary">
+                        {s.node.location_name}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 pl-7 font-mono text-[10.5px] text-muted-foreground">
+                      {s.node.node_id}
+                      {typeof clearance === "number" && (
+                        <>
+                          {" · "}
+                          <span
+                            className={
+                              clearance < 0
+                                ? "font-semibold text-risk-critical"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {clearance >= 0
+                              ? `+${clearance.toFixed(2)}m above river`
+                              : `${Math.abs(clearance).toFixed(2)}m below river`}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <div
+                      className="font-mono text-sm font-bold"
+                      style={{ color: riskColor[s.risk] }}
+                    >
+                      {s.waterLevelCm.toFixed(1)} cm
+                    </div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      +6h: {s.peakForecastCm.toFixed(1)} cm
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-between gap-2 pl-7">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <RiskPill risk={s.risk} />
+                    {breakdown?.overrideReason && (
+                      <span className="rounded-full border border-risk-critical/50 bg-risk-critical/15 px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase text-risk-critical">
+                        Override
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground">
+                    Inspect →
+                  </span>
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
     </div>
   );
@@ -483,53 +694,6 @@ function MapLegend() {
           <span className="text-[10px] sm:text-[11px]">{riskLabel[r]}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-function EmptyPanel({
-  statuses,
-  onSelect,
-}: {
-  statuses: ReturnType<typeof useNodeStatuses>["statuses"];
-  onSelect: (id: string) => void;
-}) {
-  const highest = [...statuses].sort(
-    (a, b) => b.peakForecastCm - a.peakForecastCm,
-  )[0];
-  return (
-    <div className="panel flex h-full flex-col items-stretch p-4 sm:p-5">
-      <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-        Selection
-      </div>
-      <h2 className="mt-1 text-base font-semibold tracking-tight sm:text-lg">
-        Tap a street node to inspect
-      </h2>
-      <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
-        Pick any marker on the map or a neighborhood below to check its 24-hour water level and 6-hour outlook.
-      </p>
-
-      {highest && (
-        <button
-          onClick={() => onSelect(highest.node.node_id)}
-          className="panel-elevated mt-4 cursor-pointer text-left transition-colors hover:border-primary/50 sm:mt-5"
-        >
-          <div className="p-3.5 sm:p-4">
-            <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-              Highest projected risk
-            </div>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
-              <div className="text-sm font-semibold sm:text-base">{highest.node.location_name}</div>
-              <div className="font-mono text-sm" style={{ color: riskColor[highest.forecastRisk] }}>
-                {highest.peakForecastCm.toFixed(1)} cm
-              </div>
-            </div>
-            <div className="mt-2">
-              <RiskPill risk={highest.forecastRisk} dashed />
-            </div>
-          </div>
-        </button>
-      )}
     </div>
   );
 }
