@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, ClientOnly } from "@tanstack/react-router";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
@@ -27,6 +27,7 @@ const FloodMap = lazy(() =>
 );
 
 export const Route = createFileRoute("/")({
+  ssr: false,
   component: () => (
     <div className="flex min-h-screen flex-col overflow-x-hidden">
       <AppShell />
@@ -380,21 +381,23 @@ function DashboardPage() {
 
         {/* Interactive Flood Map (order-2 on mobile, order-1 on desktop) */}
         <div className="panel grid-bg relative order-2 h-[290px] overflow-hidden sm:h-[420px] lg:order-1 lg:h-[560px]">
-          {mounted ? (
-            <Suspense fallback={<MapFallback />}>
-              {isLoading ? (
-                <MapFallback />
-              ) : (
-                <FloodMap
-                  statuses={rankedStatuses}
-                  selectedId={selectedId}
-                  onSelect={setSelectedId}
-                />
-              )}
-            </Suspense>
-          ) : (
-            <MapFallback />
-          )}
+          <ClientOnly fallback={<MapFallback />}>
+            {mounted ? (
+              <Suspense fallback={<MapFallback />}>
+                {isLoading ? (
+                  <MapFallback />
+                ) : (
+                  <FloodMap
+                    statuses={rankedStatuses}
+                    selectedId={selectedId}
+                    onSelect={setSelectedId}
+                  />
+                )}
+              </Suspense>
+            ) : (
+              <MapFallback />
+            )}
+          </ClientOnly>
           <MapLegend />
         </div>
       </div>
