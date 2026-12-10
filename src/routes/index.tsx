@@ -7,12 +7,19 @@ import { NodePanel } from "@/components/NodePanel";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { hasRealTelemetry } from "@/lib/api";
 import { getBuntunStatus } from "@/lib/buntun.functions";
+import { getNoahStatus } from "@/lib/noah.functions";
+import { getPagasaSignal } from "@/lib/pagasa.functions";
 import { riskColor, riskLabel } from "@/lib/risk";
 import {
   evaluateStreetNodeSpatial,
   type SpatialForecastResult,
 } from "@/lib/spatial.functions";
-import { fetchOpenMeteoRain } from "@/lib/threat";
+import {
+  computeThreatIndex,
+  fetchOpenMeteoRain,
+  type NoahStatus,
+  type ThreatBreakdown,
+} from "@/lib/threat";
 import type { RiskLevel } from "@/lib/types";
 
 const FloodMap = lazy(() =>
@@ -28,8 +35,42 @@ export const Route = createFileRoute("/")({
   ),
 });
 
+function computeRiseRateCmPerMin(
+  logs: Array<{ water_depth_cm?: number | null; recorded_at?: string | null }>,
+): number {
+  if (!logs || logs.length < 2) return 0;
+
+  const valid = logs
+    .map((l) => ({
+      depthCm: typeof l.water_depth_cm === "number" ? l.water_depth_cm : null,
+      ms: l.recorded_at ? Date.parse(l.recorded_at) : Number.NaN,
+    }))
+    .filter(
+      (item): item is { depthCm: number; ms: number } =>
+        item.depthCm !== null && !Number.isNaN(item.ms),
+    )
+    .sort((a, b) => b.ms - a.ms);
+
+  if (valid.length < 2) return 0;
+  const elapsedMin = (valid[0].ms - valid[1].ms) / 60_000;
+  if (elapsedMin <= 0 || elapsedMin > 30) return 0;
+
+  const rate = (valid[0].depthCm - valid[1].depthCm) / elapsedMin;
+  return rate > 0 ? Number(rate.toFixed(2)) : 0;
+}
+
+function scoreToRiskLevel(total: number, currentCm: number): RiskLevel {
+  if (total >= 100) return "critical";
+  if (total > 70) return "danger";
+  if (total > 30 || currentCm >= 15) return "warn";
+  if (total > 15) return "watch";
+  return "safe";
+}
+
 function DashboardPage() {
   const getBuntunFn = useServerFn(getBuntunStatus);
+  const getNoahFn = useServerFn(getNoahStatus);
+  const getPagasaFn = useServerFn(getPagasaSignal);
   const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
 
   const { statuses, telemetryByNode, isLoading } = useNodeStatuses();
@@ -37,25 +78,38 @@ function DashboardPage() {
   const [mounted, setMounted] = useState(false);
   const [spatialByNode, setSpatialByNode] = useState<Record<string, SpatialForecastResult>>({});
 
+  // Live regional feeds shared between spatial evaluation, threat index, and HydroBuddy
+  const [buntunCurrentM, setBuntunCurrentM] = useState<number | undefined>(undefined);
+  const [rainMaxPct, setRainMaxPct] = useState<number>(0);
+  const [noahStatus, setNoahStatus] = useState<NoahStatus>("NORMAL");
+  const [pagasaSignal, setPagasaSignal] = useState<number>(0);
+
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Normalize uncalibrated mock peaks and align live depth thresholds with spatial analysis
+  // Compute hybrid Threat Index (with sensor override) per node
+  const breakdownByNode: Record<string, ThreatBreakdown> = {};
   const calibratedStatuses = statuses.map((s) => {
     const hasLive = hasRealTelemetry(s.node.node_id);
     const currentCm = hasLive ? s.waterLevelCm : 0;
     const peakCm = currentCm;
+    const riseRateCmPerMin = hasLive
+      ? computeRiseRateCmPerMin(telemetryByNode[s.node.node_id] ?? [])
+      : 0;
+
+    const breakdown = computeThreatIndex({
+      rainMaxPct,
+      noah: noahStatus,
+      pagasaSignal,
+      depthM: currentCm / 100,
+      riseRateCmPerMin,
+    });
+    breakdownByNode[s.node.node_id] = breakdown;
 
     const liveRisk: RiskLevel = !hasLive
       ? "safe"
-      : currentCm >= 80
-        ? "critical"
-        : currentCm >= 50
-          ? "danger"
-          : currentCm >= 25
-            ? "warn"
-            : s.risk;
+      : scoreToRiskLevel(breakdown.total, currentCm);
 
     return {
       ...s,
@@ -66,17 +120,34 @@ function DashboardPage() {
     };
   });
 
-  // Evaluate Buntun river vs. road elevation clearance for every node
+  const nodeIdsKey = statuses.map((s) => s.node.node_id).join(",");
+
+  // Evaluate Buntun river vs. road elevation clearance and sync regional feeds
   useEffect(() => {
     if (!calibratedStatuses.length) return;
     let cancelled = false;
 
     async function syncSpatial() {
       try {
-        const [buntun, rain] = await Promise.all([
-          getBuntunFn(),
+        const [buntun, rain, noahLive, pagasaLive] = await Promise.all([
+          getBuntunFn().catch(() => null),
           fetchOpenMeteoRain().catch(() => null),
+          getNoahFn().catch(() => null),
+          getPagasaFn().catch(() => null),
         ]);
+
+        if (cancelled) return;
+
+        const currentRiverM = buntun?.currentLevelM ?? 3.8;
+        const currentRainPct = rain?.maxNext3 ?? 0;
+        const currentNoah: NoahStatus = noahLive?.ok ? noahLive.status : "NORMAL";
+        const currentSignal = pagasaLive?.ok ? pagasaLive.signal : 0;
+
+        setBuntunCurrentM(currentRiverM);
+        setRainMaxPct(currentRainPct);
+        setNoahStatus(currentNoah);
+        setPagasaSignal(currentSignal);
+
         const entries = await Promise.all(
           calibratedStatuses.map(async (s) => {
             const res = await evaluateSpatialFn({
@@ -85,12 +156,12 @@ function DashboardPage() {
                 nodeName: s.node.location_name,
                 nodeLat: s.node.latitude,
                 nodeLon: s.node.longitude,
-                buntunCurrentM: buntun?.currentLevelM ?? 3.8,
+                buntunCurrentM: currentRiverM,
                 upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
                 upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
-                localRainMax3Pct: rain?.maxNext3 ?? 0,
-                noahStatus: "NORMAL",
-                pagasaSignal: 0,
+                localRainMax3Pct: currentRainPct,
+                noahStatus: currentNoah,
+                pagasaSignal: currentSignal,
                 localSensorDepthM: s.waterLevelCm / 100,
               },
             });
@@ -109,17 +180,21 @@ function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [statuses.length, getBuntunFn, evaluateSpatialFn]);
+  }, [nodeIdsKey, getBuntunFn, getNoahFn, getPagasaFn, evaluateSpatialFn]);
 
   const selected = calibratedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
   const critical = calibratedStatuses.filter(
     (s) => s.forecastRisk === "critical" || s.forecastRisk === "danger",
   );
 
-  // Pick the selected node—or the node with the smallest clearance above Cagayan River—for HydroBuddy
+  // Pick the user-selected node—or the node with the highest threat / lowest river clearance
   const focusStatus =
     selected ??
     [...calibratedStatuses].sort((a, b) => {
+      const scoreA = breakdownByNode[a.node.node_id]?.total ?? 0;
+      const scoreB = breakdownByNode[b.node.node_id]?.total ?? 0;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+
       const da = spatialByNode[a.node.node_id]?.deltaHM ?? Infinity;
       const db = spatialByNode[b.node.node_id]?.deltaHM ?? Infinity;
       return da - db;
@@ -127,6 +202,7 @@ function DashboardPage() {
     null;
 
   const focusSpatial = focusStatus ? spatialByNode[focusStatus.node.node_id] : undefined;
+  const focusBreakdown = focusStatus ? breakdownByNode[focusStatus.node.node_id] : undefined;
 
   const spatialToBuddyRisk = (sp?: SpatialForecastResult): RiskLevel => {
     if (!sp) return "safe";
@@ -155,7 +231,12 @@ function DashboardPage() {
     : "Tuguegarao City";
 
   const buddyDetail = (() => {
-    if (!focusStatus || !focusSpatial) return undefined;
+    if (!focusStatus) return undefined;
+    if (focusBreakdown?.overrideReason) {
+      return `Sensor override active (${focusBreakdown.overrideReason}) at ${focusStatus.node.location_name}.`;
+    }
+    if (!focusSpatial) return undefined;
+
     const { deltaHM } = focusSpatial;
     const streetWaterCm = focusStatus.waterLevelCm;
     const waterNote =
@@ -171,8 +252,19 @@ function DashboardPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3.5 px-3.5 py-4 sm:gap-4 sm:px-6 sm:py-5">
-      {/* Friendly Mascot Status Banner */}
-      <HydroBuddy level={buddyLevel} place={buddyPlace} detail={buddyDetail} />
+      {/* Live AI-Enhanced Mascot Status Banner */}
+      <HydroBuddy
+        level={buddyLevel}
+        place={buddyPlace}
+        detail={buddyDetail}
+        threatScore={focusBreakdown?.total}
+        overrideReason={focusBreakdown?.overrideReason ?? null}
+        depthM={focusStatus ? focusStatus.waterLevelCm / 100 : 0}
+        rainMaxPct={rainMaxPct}
+        buntunCurrentM={buntunCurrentM}
+        clearanceM={focusSpatial?.deltaHM}
+        activeNodeName={focusStatus?.node.location_name ?? null}
+      />
 
       {/* Fleet summary */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">

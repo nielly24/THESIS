@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
@@ -69,6 +69,10 @@ function ThreatPage() {
   const [buntunLive, setBuntunLive] = useState<BuntunLiveResult | null>(null);
   const [syncedAt, setSyncedAt] = useState<Date | null>(null);
 
+  // Track consecutive packet timestamps per node to compute rate-of-rise (cm/min)
+  const prevPacketsRef = useRef<Record<string, { depthCm: number; recordedAtMs: number }>>({});
+  const [riseRateCmPerMin, setRiseRateCmPerMin] = useState(0);
+
   // Pull peak live sensor depth (in meters) only from nodes with real Supabase packets
   const activeStatuses = statuses.filter((s) => hasRealTelemetry(s.node.node_id));
   const peakNode = activeStatuses.reduce<(typeof activeStatuses)[number] | null>(
@@ -76,6 +80,35 @@ function ThreatPage() {
     null,
   );
   const depthM = peakNode ? Number((peakNode.waterLevelCm / 100).toFixed(2)) : 0;
+
+  useEffect(() => {
+    if (!peakNode?.latest?.recorded_at) {
+      setRiseRateCmPerMin(0);
+      return;
+    }
+
+    const nodeId = peakNode.node.node_id;
+    const currentDepthCm = peakNode.waterLevelCm;
+    const currentMs = Date.parse(peakNode.latest.recorded_at);
+    if (Number.isNaN(currentMs)) return;
+
+    const prev = prevPacketsRef.current[nodeId];
+    if (!prev) {
+      prevPacketsRef.current[nodeId] = { depthCm: currentDepthCm, recordedAtMs: currentMs };
+      return;
+    }
+
+    if (currentMs > prev.recordedAtMs) {
+      const elapsedMin = (currentMs - prev.recordedAtMs) / 60_000;
+      if (elapsedMin > 0 && elapsedMin <= 30) {
+        const rate = (currentDepthCm - prev.depthCm) / elapsedMin;
+        setRiseRateCmPerMin(Number(rate.toFixed(2)));
+      } else {
+        setRiseRateCmPerMin(0);
+      }
+      prevPacketsRef.current[nodeId] = { depthCm: currentDepthCm, recordedAtMs: currentMs };
+    }
+  }, [peakNode?.node.node_id, peakNode?.waterLevelCm, peakNode?.latest?.recorded_at]);
 
   const load = useCallback(() => {
     fetchOpenMeteoRain()
@@ -140,6 +173,7 @@ function ThreatPage() {
     noah: noah.data ?? "NORMAL",
     pagasaSignal: signal.data ?? 0,
     depthM,
+    riseRateCmPerMin,
   });
   const total = breakdown.total;
   const band = threatBand(total);
@@ -156,7 +190,7 @@ function ThreatPage() {
               Flood Risk &amp; Threat Index — Tuguegarao City
             </h1>
             <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground sm:text-[10px] sm:tracking-[0.18em]">
-              Elevation · Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40%
+              Elevation · Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40% (Override ≥ 30 cm)
             </p>
           </div>
           <div className="flex items-center justify-between gap-3 sm:justify-end">
@@ -196,10 +230,13 @@ function ThreatPage() {
             label={band.label}
             color={band.color}
             flash={band.flash}
+            overrideReason={breakdown.overrideReason}
           />
           <HardwareCard
             depthM={depthM}
+            riseRateCmPerMin={riseRateCmPerMin}
             score={breakdown.hardware}
+            overrideActive={Boolean(breakdown.overrideReason)}
             nodeId={peakNode?.node.node_id ?? null}
             locationName={peakNode?.node.location_name ?? null}
             recordedAt={peakNode?.latest?.recorded_at ?? null}
@@ -241,11 +278,13 @@ function ThreatGauge({
   label,
   color,
   flash,
+  overrideReason,
 }: {
   total: number;
   label: string;
   color: string;
   flash: boolean;
+  overrideReason: string | null;
 }) {
   const arcPath = `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${CX + R} ${CY}`;
   const angle = 180 - (total / 100) * 180;
@@ -253,13 +292,26 @@ function ThreatGauge({
 
   return (
     <div className="panel bouncy flex flex-col items-center justify-between p-4 sm:p-5">
-      <div className="flex w-full items-center justify-between">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-base font-semibold tracking-tight">
           City-Wide Flood Risk Score
         </h2>
-        <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Weighted · 0–100
-        </span>
+        {overrideReason ? (
+          <span
+            className="rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+            style={{
+              color: "var(--color-risk-critical)",
+              borderColor: "var(--color-risk-critical)",
+              background: "color-mix(in oklch, var(--color-risk-critical) 14%, transparent)",
+            }}
+          >
+            Sensor Override Active
+          </span>
+        ) : (
+          <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Weighted · 0–100
+          </span>
+        )}
       </div>
       <svg
         viewBox="0 0 320 190"
@@ -362,6 +414,20 @@ function ThreatGauge({
           {label}
         </text>
       </svg>
+
+      {overrideReason && (
+        <div
+          className="mb-2.5 w-full rounded-xl border px-3 py-1.5 text-center font-mono text-[10.5px] font-semibold"
+          style={{
+            color: "var(--color-risk-critical)",
+            borderColor: "color-mix(in oklch, var(--color-risk-critical) 45%, transparent)",
+            background: "color-mix(in oklch, var(--color-risk-critical) 10%, transparent)",
+          }}
+        >
+          Override: {overrideReason}
+        </div>
+      )}
+
       <div className="grid w-full grid-cols-2 gap-1.5 border-t border-border pt-3 text-center font-mono text-[9.5px] uppercase tracking-wider text-muted-foreground sm:grid-cols-4 sm:gap-2">
         <span style={{ color: "var(--color-risk-safe)" }}>0–30 Low</span>
         <span style={{ color: "var(--color-risk-watch)" }}>31–70 Elevated</span>
@@ -378,14 +444,18 @@ function ThreatGauge({
 
 function HardwareCard({
   depthM,
+  riseRateCmPerMin,
   score,
+  overrideActive,
   nodeId,
   locationName,
   recordedAt,
   batteryVoltage,
 }: {
   depthM: number;
+  riseRateCmPerMin: number;
   score: number;
+  overrideActive: boolean;
   nodeId: string | null;
   locationName: string | null;
   recordedAt: string | null;
@@ -398,12 +468,19 @@ function HardwareCard({
       <CardHeader
         title="Street Water Depth Sensor"
         badge={isLive ? `Live · ${nodeId}` : "Dry baseline"}
-        weight="40%"
+        weight={overrideActive ? "OVERRIDE" : "40%"}
       />
       <div className="mt-3 flex items-end justify-between">
-        <div className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
-          {depthM.toFixed(2)}
-          <span className="ml-1 font-sans text-sm font-semibold text-muted-foreground">m</span>
+        <div className="flex items-baseline gap-2.5">
+          <div className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
+            {depthM.toFixed(2)}
+            <span className="ml-1 font-sans text-sm font-semibold text-muted-foreground">m</span>
+          </div>
+          {riseRateCmPerMin > 0 && (
+            <span className="rounded-full border border-risk-watch/40 bg-risk-watch/15 px-2 py-0.5 font-mono text-[10px] font-bold text-risk-watch">
+              +{riseRateCmPerMin.toFixed(1)} cm/min
+            </span>
+          )}
         </div>
         <div className="text-right">
           <div
@@ -439,7 +516,7 @@ function HardwareCard({
       </div>
 
       <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-        Streams real-time road water depth from LoRa street sensors — both the risk score and street drainage check update automatically on each reading.
+        Streams real-time road water depth from LoRa street sensors — automatically overrides the weighted score to High (≥ 30 cm) or Critical (≥ 50 cm) if a street floods on its own.
       </p>
     </div>
   );
@@ -665,7 +742,9 @@ function BreakdownPanel({ breakdown }: { breakdown: ThreatBreakdown }) {
           Weighted risk breakdown
         </h3>
         <span className="rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Deterministic · 100 pts total
+          {breakdown.overrideReason
+            ? `Weighted ${breakdown.weightedTotal}% → Floor ${breakdown.total}%`
+            : "Deterministic · 100 pts total"}
         </span>
       </div>
       <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:mt-4 sm:grid-cols-2 sm:gap-3 lg:grid-cols-4">

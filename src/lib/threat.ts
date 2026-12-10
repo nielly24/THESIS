@@ -1,10 +1,15 @@
 /**
- * HydroCast Threat Index — deterministic weighted risk algorithm (no ML).
+ * HydroCast Threat Index — hybrid deterministic weighted risk algorithm
+ * with non-compensatory ground-truth sensor safety overrides.
  *
  *   Open-Meteo rain probability   30%
  *   Project NOAH regional status  15%
  *   PAGASA typhoon signal         15%
  *   Local ESP32 water depth       40% (full score at 2.0 m)
+ *
+ * Ground-truth override floors:
+ *   - Depth >= 0.50 m OR rise >= 1.0 cm/min (at >= 0.25 m depth) -> 100% (CRITICAL)
+ *   - Depth >= 0.30 m OR rise >= 0.5 cm/min (at >= 0.15 m depth) -> 85%  (HIGH / Siren Armed)
  */
 
 export const TUGUEGARAO = { lat: 17.6132, lon: 121.727, tz: "Asia/Manila" } as const;
@@ -73,7 +78,7 @@ export async function fetchPagasaSignal(): Promise<number> {
 }
 
 /* ------------------------------------------------------------------ */
-/* Weighted Threat Index                                               */
+/* Weighted Threat Index + Ground-Truth Safety Overrides               */
 /* ------------------------------------------------------------------ */
 
 export const NOAH_SCORE: Record<NoahStatus, number> = {
@@ -83,6 +88,15 @@ export const NOAH_SCORE: Record<NoahStatus, number> = {
 };
 
 export const FULL_SENSOR_DEPTH_M = 2.0;
+
+/** Ground-truth sensor override thresholds. */
+export const OVERRIDE_DANGER_DEPTH_M = 0.3; // 30 cm -> 85% (HIGH + Siren)
+export const OVERRIDE_CRITICAL_DEPTH_M = 0.5; // 50 cm -> 100% (CRITICAL)
+export const OVERRIDE_DANGER_RISE_CM_MIN = 0.5; // +0.5 cm/min at >= 15 cm -> 85%
+export const OVERRIDE_CRITICAL_RISE_CM_MIN = 1.0; // +1.0 cm/min at >= 25 cm -> 100%
+
+export const OVERRIDE_DANGER_FLOOR = 85;
+export const OVERRIDE_CRITICAL_FLOOR = 100;
 
 export function pagasaScore(signal: number): number {
   if (signal >= 3) return 15;
@@ -100,6 +114,8 @@ export interface ThreatInputs {
   noah: NoahStatus;
   pagasaSignal: number;
   depthM: number;
+  /** Optional water-level rise rate in cm/min computed across consecutive sensor packets. */
+  riseRateCmPerMin?: number;
 }
 
 export interface ThreatBreakdown {
@@ -107,7 +123,9 @@ export interface ThreatBreakdown {
   noah: number;
   pagasa: number;
   hardware: number;
+  weightedTotal: number;
   total: number;
+  overrideReason: string | null;
 }
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -117,8 +135,44 @@ export function computeThreatIndex(input: ThreatInputs): ThreatBreakdown {
   const noah = NOAH_SCORE[input.noah];
   const pagasa = pagasaScore(input.pagasaSignal);
   const hardware = r1(hardwareScore(input.depthM));
-  const total = Math.round(Math.min(100, Math.max(0, rain + noah + pagasa + hardware)));
-  return { rain, noah, pagasa, hardware, total };
+  const weightedTotal = Math.round(Math.min(100, Math.max(0, rain + noah + pagasa + hardware)));
+
+  const depthM = Math.max(0, input.depthM);
+  const depthCm = Math.round(depthM * 100);
+  const riseRate =
+    typeof input.riseRateCmPerMin === "number" && Number.isFinite(input.riseRateCmPerMin)
+      ? Math.max(0, input.riseRateCmPerMin)
+      : 0;
+
+  let overrideFloor = 0;
+  let candidateReason: string | null = null;
+
+  if (depthM >= OVERRIDE_CRITICAL_DEPTH_M) {
+    overrideFloor = OVERRIDE_CRITICAL_FLOOR;
+    candidateReason = `Street depth ${depthCm} cm (Critical limit ≥ ${Math.round(OVERRIDE_CRITICAL_DEPTH_M * 100)} cm)`;
+  } else if (depthM >= 0.25 && riseRate >= OVERRIDE_CRITICAL_RISE_CM_MIN) {
+    overrideFloor = OVERRIDE_CRITICAL_FLOOR;
+    candidateReason = `Rapid surge +${riseRate.toFixed(1)} cm/min at ${depthCm} cm depth`;
+  } else if (depthM >= OVERRIDE_DANGER_DEPTH_M) {
+    overrideFloor = OVERRIDE_DANGER_FLOOR;
+    candidateReason = `Street depth ${depthCm} cm (Danger limit ≥ ${Math.round(OVERRIDE_DANGER_DEPTH_M * 100)} cm)`;
+  } else if (depthM >= 0.15 && riseRate >= OVERRIDE_DANGER_RISE_CM_MIN) {
+    overrideFloor = OVERRIDE_DANGER_FLOOR;
+    candidateReason = `Fast rise +${riseRate.toFixed(1)} cm/min at ${depthCm} cm depth`;
+  }
+
+  const isOverridden = overrideFloor > weightedTotal;
+  const total = isOverridden ? overrideFloor : weightedTotal;
+
+  return {
+    rain,
+    noah,
+    pagasa,
+    hardware,
+    weightedTotal,
+    total,
+    overrideReason: isOverridden ? candidateReason : null,
+  };
 }
 
 export interface ThreatBand {
@@ -153,13 +207,6 @@ export interface PagasaSignalAreas {
 
 export type PagasaSignals = Record<"1" | "2" | "3" | "4" | "5", PagasaSignalAreas | null>;
 
-/**
- * Highest TCWS level whose bulletin areas cover Tuguegarao City. PAGASA
- * bulletins either name the whole province ("Cagayan", part=false), a
- * specific portion (town list — Tuguegarao is only covered when named),
- * or "the rest of Cagayan" (covers the province except what higher
- * bulletins already listed — Tuguegarao is only covered when named there).
- */
 export function cagayanSignal(signals: PagasaSignals): number {
   const levels = ["5", "4", "3", "2", "1"] as const;
   for (const level of levels) {
@@ -177,7 +224,6 @@ export function cagayanSignal(signals: PagasaSignals): number {
   return 0;
 }
 
-/** Bulletins are issued every 3–12 h during an event; older than this means over. */
 export const BULLETIN_FRESH_MS = 48 * 60 * 60 * 1000;
 
 export function isBulletinFresh(issuedIso: string, now = Date.now()): boolean {
@@ -190,17 +236,11 @@ export function isBulletinFresh(issuedIso: string, now = Date.now()): boolean {
 /* NOAH replacement — PAGASA General Flood Advisory classification     */
 /* ------------------------------------------------------------------ */
 
-/**
- * Advisory body copy is scanned for the same keyword tiers as the Python
- * scraper (noah_scraper.py): active flooding / critical water levels →
- * CRITICAL; rising levels / preparation / monitoring → WARNING; else NORMAL.
- */
 const CRITICAL_RE =
   /\b(critical|inundat\w*|flood(ing|ed|s)|overflow(ing)?|spill(ing)?|evacuat\w*|high\s+risk|imminent|landslide)\b/i;
 const WARNING_RE =
   /\b(rising|moderate|monitor\w*|prepar\w*|watch|swell\w*|heavy\s+rain\w*)\b/i;
 
-/** Tuguegarao City sits in Cagayan — Cagayan Valley, Region II. */
 export const NOAH_AREA_RE = /\bcagayan\b|\bregion\s*(?:ii|2)\b/i;
 
 export function noahStatusFromText(text: string): NoahStatus {
@@ -215,11 +255,6 @@ const SUBTYPE_MODERATE_RE = /moderate/i;
 
 const NOAH_RANK: Record<NoahStatus, number> = { NORMAL: 0, WARNING: 1, CRITICAL: 2 };
 
-/**
- * Combine the "General Flood Advisory (…)" subtype with the body text.
- * The subtype sets a floor (Severe/Extreme → CRITICAL, Moderate → WARNING,
- * Final → NORMAL); body keywords can raise the severity but never lower it.
- */
 export function noahStatusFromAdvisory(subtype: string, message: string): NoahStatus {
   let base: NoahStatus = "NORMAL";
   if (SUBTYPE_FINAL_RE.test(subtype)) base = "NORMAL";
@@ -235,7 +270,6 @@ export interface NoahAdvisoryInput {
   message: string | null;
 }
 
-/** Highest severity across every flood advisory touching Cagayan / Region II. */
 export function noahStatusForRegion(advisories: NoahAdvisoryInput[]): {
   status: NoahStatus;
   matched: NoahAdvisoryInput[];
