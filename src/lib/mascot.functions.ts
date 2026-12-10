@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import { GoogleGenAI } from "@google/genai";
 import type { BuddyLevel } from "@/components/HydroBuddy";
 
 export type MascotLang = "en" | "tl" | "ilo";
@@ -34,9 +33,9 @@ const CACHE_TTL_MS = 5 * 60_000;
 const responseCache = new Map<string, CacheEntry>();
 
 function buildCacheKey(input: MascotBriefingInput): string {
-  const depthBucket = Math.round((input.depthM ?? 0) * 20); // 5 cm buckets
-  const rainBucket = Math.round((input.rainMaxPct ?? 0) / 10); // 10% buckets
-  const riverBucket = Math.round((input.buntunCurrentM ?? 0) * 5); // 20 cm buckets
+  const depthBucket = Math.round((input.depthM ?? 0) * 20);
+  const rainBucket = Math.round((input.rainMaxPct ?? 0) / 10);
+  const riverBucket = Math.round((input.buntunCurrentM ?? 0) * 5);
   const q = (input.question ?? "").trim().toLowerCase();
   return [
     input.level,
@@ -59,7 +58,6 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
       ? `${input.buntunCurrentM.toFixed(2)} m`
       : "normal baseline";
 
-  // Localized deterministic headlines & briefings
   const copy: Record<
     MascotLang,
     Record<BuddyLevel, { headline: string; message: string }>
@@ -194,7 +192,7 @@ export const getMascotBriefing = createServerFn({ method: "POST" })
   .inputValidator((data: MascotBriefingInput) => data)
   .handler(async ({ data }): Promise<MascotBriefingResult> => {
     const fallback = deterministicFallback(data);
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
     if (!apiKey || data.level === "nodata") {
       return fallback;
     }
@@ -206,7 +204,6 @@ export const getMascotBriefing = createServerFn({ method: "POST" })
     }
 
     try {
-      const ai = new GoogleGenAI({ apiKey });
       const langName =
         data.lang === "tl"
           ? "natural conversational Tagalog"
@@ -235,16 +232,32 @@ export const getMascotBriefing = createServerFn({ method: "POST" })
         .filter(Boolean)
         .join("\n");
 
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.35,
+      const res = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0.35,
+            },
+          }),
         },
-      });
+      );
 
-      const raw = response.text?.trim() ?? "";
+      if (!res.ok) return fallback;
+
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const raw = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
       const parsed = JSON.parse(raw) as {
         headline?: string;
         message?: string;
