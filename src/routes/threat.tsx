@@ -53,6 +53,12 @@ const idle = <T,>(): Source<T> => ({ data: null, error: null, loading: true });
 
 const REFRESH_MS = 5 * 60_000;
 
+function fmtNum(val: unknown, digits = 2, fallback = "0.00"): string {
+  return typeof val === "number" && Number.isFinite(val)
+    ? val.toFixed(digits)
+    : fallback;
+}
+
 function ThreatPage() {
   const getPagasaSignalFn = useServerFn(getPagasaSignal);
   const getNoahStatusFn = useServerFn(getNoahStatus);
@@ -76,10 +82,15 @@ function ThreatPage() {
   // Pull peak live sensor depth (in meters) only from nodes with real Supabase packets
   const activeStatuses = statuses.filter((s) => hasRealTelemetry(s.node.node_id));
   const peakNode = activeStatuses.reduce<(typeof activeStatuses)[number] | null>(
-    (max, cur) => (!max || cur.waterLevelCm > max.waterLevelCm ? cur : max),
+    (max, cur) =>
+      !max || (cur.waterLevelCm ?? 0) > (max.waterLevelCm ?? 0) ? cur : max,
     null,
   );
-  const depthM = peakNode ? Number((peakNode.waterLevelCm / 100).toFixed(2)) : 0;
+  const peakCm =
+    typeof peakNode?.waterLevelCm === "number" && Number.isFinite(peakNode.waterLevelCm)
+      ? peakNode.waterLevelCm
+      : 0;
+  const depthM = Number((peakCm / 100).toFixed(2));
 
   useEffect(() => {
     if (!peakNode?.latest?.recorded_at) {
@@ -88,7 +99,7 @@ function ThreatPage() {
     }
 
     const nodeId = peakNode.node.node_id;
-    const currentDepthCm = peakNode.waterLevelCm;
+    const currentDepthCm = peakCm;
     const currentMs = Date.parse(peakNode.latest.recorded_at);
     if (Number.isNaN(currentMs)) return;
 
@@ -102,13 +113,13 @@ function ThreatPage() {
       const elapsedMin = (currentMs - prev.recordedAtMs) / 60_000;
       if (elapsedMin > 0 && elapsedMin <= 30) {
         const rate = (currentDepthCm - prev.depthCm) / elapsedMin;
-        setRiseRateCmPerMin(Number(rate.toFixed(2)));
+        setRiseRateCmPerMin(Number.isFinite(rate) ? Number(rate.toFixed(2)) : 0);
       } else {
         setRiseRateCmPerMin(0);
       }
       prevPacketsRef.current[nodeId] = { depthCm: currentDepthCm, recordedAtMs: currentMs };
     }
-  }, [peakNode?.node.node_id, peakNode?.waterLevelCm, peakNode?.latest?.recorded_at]);
+  }, [peakNode?.node.node_id, peakCm, peakNode?.latest?.recorded_at]);
 
   const load = useCallback(() => {
     fetchOpenMeteoRain()
@@ -473,12 +484,12 @@ function HardwareCard({
       <div className="mt-3 flex items-end justify-between">
         <div className="flex items-baseline gap-2.5">
           <div className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
-            {depthM.toFixed(2)}
+            {fmtNum(depthM, 2)}
             <span className="ml-1 font-sans text-sm font-semibold text-muted-foreground">m</span>
           </div>
           {riseRateCmPerMin > 0 && (
             <span className="rounded-full border border-risk-watch/40 bg-risk-watch/15 px-2 py-0.5 font-mono text-[10px] font-bold text-risk-watch">
-              +{riseRateCmPerMin.toFixed(1)} cm/min
+              +{fmtNum(riseRateCmPerMin, 1, "0.0")} cm/min
             </span>
           )}
         </div>
@@ -510,7 +521,9 @@ function HardwareCard({
             {recordedAt
               ? new Date(recordedAt).toLocaleTimeString("en-PH", { hour12: false })
               : "—"}
-            {batteryVoltage ? ` · ${batteryVoltage.toFixed(2)}V` : ""}
+            {typeof batteryVoltage === "number" && Number.isFinite(batteryVoltage)
+              ? ` · ${batteryVoltage.toFixed(2)}V`
+              : ""}
           </div>
         </div>
       </div>

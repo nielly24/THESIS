@@ -64,8 +64,7 @@ export interface StageMarginEvaluation {
   buntunRiseRateMPerHr: number;
   marginM: number | null;
   projection6h: ShortTermProjection6h;
-  /** @deprecated Populated only when projection6h.available is true */
-  projectedStage6h: StageProjection6h | null;
+  projectedStage6h: StageProjection6h;
   projectedMargin6hM: number | null;
   hoursToTrigger: number | null;
   approxInundationDepthM: number;
@@ -189,27 +188,32 @@ export function evaluateNodeStageMargin(params: {
     localSensorDepthM = 0,
   } = params;
 
+  const safeCurrentM = Number.isFinite(buntunCurrentM) ? buntunCurrentM : 3.8;
   const projection6h = projectBuntun6h(recentBuntunReadings);
   const effectiveRiseRate = projection6h.available
     ? projection6h.riseRateMPerHr
     : (buntunRiseRateMPerHr ?? 0);
 
-  const projectedStage6h: StageProjection6h | null =
+  const projectedStage6h: StageProjection6h =
     projection6h.available &&
-    projection6h.lowM !== null &&
-    projection6h.midM !== null &&
-    projection6h.highM !== null
+    typeof projection6h.lowM === "number" &&
+    typeof projection6h.midM === "number" &&
+    typeof projection6h.highM === "number"
       ? {
           lowM: projection6h.lowM,
           midM: projection6h.midM,
           highM: projection6h.highM,
         }
-      : null;
+      : {
+          lowM: Number(safeCurrentM.toFixed(2)),
+          midM: Number(safeCurrentM.toFixed(2)),
+          highM: Number(safeCurrentM.toFixed(2)),
+        };
 
   const triggerStageM = trigger.triggerStageM;
   const marginM =
     triggerStageM !== null
-      ? Number((triggerStageM - buntunCurrentM).toFixed(2))
+      ? Number((triggerStageM - safeCurrentM).toFixed(2))
       : null;
 
   const projectedMargin6hM =
@@ -245,7 +249,7 @@ export function evaluateNodeStageMargin(params: {
   return {
     nodeId,
     trigger,
-    buntunCurrentM: Number(buntunCurrentM.toFixed(2)),
+    buntunCurrentM: Number(safeCurrentM.toFixed(2)),
     buntunRiseRateMPerHr: Number(effectiveRiseRate.toFixed(2)),
     marginM,
     projection6h,
