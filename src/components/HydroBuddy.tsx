@@ -56,7 +56,7 @@ const MOODS: Record<
   nodata: {
     label: "Syncing",
     title: "Checking river & weather feeds...",
-    tip: "Fetching Buntun Bridge water level and road elevation.",
+    tip: "Fetching Buntun Bridge water level and historical flood triggers.",
     color: "var(--muted-foreground)",
     mouth: "M43 76 L57 76",
   },
@@ -77,7 +77,11 @@ export interface HydroBuddyProps {
   depthM?: number;
   rainMaxPct?: number;
   buntunCurrentM?: number;
-  clearanceM?: number;
+  marginM?: number | null;
+  triggerStageM?: number | null;
+  triggerConfidence?: string;
+  observationCount?: number;
+  hoursToTrigger?: number | null;
   activeNodeName?: string | null;
 }
 
@@ -90,7 +94,11 @@ export function HydroBuddy({
   depthM,
   rainMaxPct,
   buntunCurrentM,
-  clearanceM,
+  marginM,
+  triggerStageM,
+  triggerConfidence,
+  observationCount,
+  hoursToTrigger,
   activeNodeName,
 }: HydroBuddyProps) {
   const fetchBriefing = useServerFn(getMascotBriefing);
@@ -119,7 +127,11 @@ export function HydroBuddy({
         depthM,
         rainMaxPct,
         buntunCurrentM,
-        clearanceM,
+        marginM,
+        triggerStageM,
+        triggerConfidence,
+        observationCount,
+        hoursToTrigger,
         activeNodeName,
         question: selectedQuestion,
       },
@@ -147,7 +159,11 @@ export function HydroBuddy({
     depthM,
     rainMaxPct,
     buntunCurrentM,
-    clearanceM,
+    marginM,
+    triggerStageM,
+    triggerConfidence,
+    observationCount,
+    hoursToTrigger,
     activeNodeName,
     selectedQuestion,
   ]);

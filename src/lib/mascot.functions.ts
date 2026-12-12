@@ -12,7 +12,11 @@ export interface MascotBriefingInput {
   depthM?: number;
   rainMaxPct?: number;
   buntunCurrentM?: number;
-  clearanceM?: number;
+  marginM?: number | null;
+  triggerStageM?: number | null;
+  triggerConfidence?: string;
+  observationCount?: number;
+  hoursToTrigger?: number | null;
   activeNodeName?: string | null;
   question?: string | null;
 }
@@ -36,6 +40,8 @@ function buildCacheKey(input: MascotBriefingInput): string {
   const depthBucket = Math.round((input.depthM ?? 0) * 20);
   const rainBucket = Math.round((input.rainMaxPct ?? 0) / 10);
   const riverBucket = Math.round((input.buntunCurrentM ?? 0) * 5);
+  const marginBucket =
+    typeof input.marginM === "number" ? Math.round(input.marginM * 5) : "unanchored";
   const q = (input.question ?? "").trim().toLowerCase();
   return [
     input.level,
@@ -46,6 +52,7 @@ function buildCacheKey(input: MascotBriefingInput): string {
     depthBucket,
     rainBucket,
     riverBucket,
+    marginBucket,
     q,
   ].join("|");
 }
@@ -58,6 +65,13 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
       ? `${input.buntunCurrentM.toFixed(2)} m`
       : "normal baseline";
 
+  const marginSummary =
+    typeof input.marginM === "number" && typeof input.triggerStageM === "number"
+      ? input.marginM >= 0
+        ? `Still ${input.marginM.toFixed(2)} m below the ${input.triggerStageM.toFixed(2)} m historical flood trigger.`
+        : `Exceeded the ${input.triggerStageM.toFixed(2)} m flood trigger by ${Math.abs(input.marginM).toFixed(2)} m!`
+      : "Historical river trigger not yet anchored; monitoring live street depth and rain.";
+
   const copy: Record<
     MascotLang,
     Record<BuddyLevel, { headline: string; message: string }>
@@ -65,63 +79,61 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
     en: {
       safe: {
         headline: "All clear on the streets!",
-        message: `No street flooding detected around ${input.place}. Cagayan River at Buntun is at ${riverText}.`,
+        message: `No street flooding in ${input.place}. Cagayan River at Buntun is ${riverText}. ${marginSummary}`,
       },
       watch: {
         headline: "Keep an eye on low roads",
-        message: `Light runoff or rain is building near ${input.place}. Check drainage before heading out.`,
+        message: `Light rain or rising water near ${input.place}. Buntun is at ${riverText}. ${marginSummary}`,
       },
       warn: {
         headline: "Get ready & stay alert",
-        message: `Elevated flood risk near ${nodeLabel}. Keep valuables raised and monitor barangay updates.`,
+        message: `Elevated flood risk near ${nodeLabel} (Buntun ${riverText}). ${marginSummary}`,
       },
       danger: {
         headline: input.overrideReason
           ? "Sensor Alert: Street Flooding!"
           : "Flood danger on low roads",
         message: input.overrideReason
-          ? `Sensor override active (${input.overrideReason}). Low-lying roads near ${nodeLabel} may stall tricycles and sedans.`
-          : `Water depth is ${depthCm} cm near ${nodeLabel}. Avoid flooded intersections and move to higher ground.`,
+          ? `Sensor override (${input.overrideReason}). Low roads near ${nodeLabel} may stall tricycles and sedans.`
+          : `Water depth is ${depthCm} cm near ${nodeLabel}. ${marginSummary}`,
       },
       critical: {
         headline: "Act now — severe flood risk!",
         message: input.overrideReason
-          ? `Critical sensor override (${input.overrideReason}). Do not cross flooded streets near ${nodeLabel}; follow evacuation orders.`
-          : `Critical water depth (${depthCm} cm) detected at ${nodeLabel}. Evacuate low areas immediately.`,
+          ? `Critical sensor override (${input.overrideReason}) at ${nodeLabel}. Follow barangay evacuation advisories.`
+          : `Critical flood level (${depthCm} cm) at ${nodeLabel}. ${marginSummary}`,
       },
       nodata: {
         headline: "Checking river & street feeds…",
-        message: "Syncing live ESP32 sensors, Buntun Bridge gauge, and Open-Meteo rainfall.",
+        message: "Syncing live ESP32 sensors, Buntun Bridge gauge, and historical triggers.",
       },
     },
     tl: {
       safe: {
         headline: "Ligtas ang mga kalsada!",
-        message: `Walang baha sa ${input.place}. Nasa ${riverText} ang Cagayan River sa Buntun Bridge.`,
+        message: `Walang baha sa ${input.place}. Nasa ${riverText} ang Buntun Bridge.`,
       },
       watch: {
         headline: "Magmatyag sa mababang daan",
-        message: `May namumuong ulan o tubig malapit sa ${input.place}. Bantayan ang daloy ng kanal.`,
+        message: `May ulan o pagtaas ng tubig malapit sa ${input.place} (Buntun ${riverText}).`,
       },
       warn: {
         headline: "Maghanda at mag-ingat",
-        message: `Tumataas ang banta ng baha malapit sa ${nodeLabel}. Ihanda ang emergency go-bag.`,
+        message: `Tumataas ang banta ng baha malapit sa ${nodeLabel}. Ihanda ang go-bag.`,
       },
       danger: {
         headline: input.overrideReason
           ? "Sensor Alert: Baha sa Kalsada!"
           : "Panganib ng baha sa daan",
-        message: input.overrideReason
-          ? `Sensor override (${input.overrideReason}). Huwag nang idaan ang tricycle o kotse sa mababang bahagi ng ${nodeLabel}.`
-          : `Umabot na sa ${depthCm} cm ang tubig sa ${nodeLabel}. Iwasan ang binabahang kalsada.`,
+        message: `Umabot na sa ${depthCm} cm ang tubig sa ${nodeLabel}. Huwag nang idaan ang tricycle sa mababang bahagi.`,
       },
       critical: {
         headline: "Lumikas na — kritikal ang baha!",
-        message: `Kritikal na ang lalim ng tubig (${depthCm} cm) sa ${nodeLabel}. Sundin agad ang abiso ng barangay.`,
+        message: `Kritikal na ang tubig (${depthCm} cm) sa ${nodeLabel}. Sundin agad ang abiso ng barangay.`,
       },
       nodata: {
         headline: "Sinusuri ang sensor at ilog…",
-        message: "Kinukuha ang live na datos mula sa ESP32 sensor, Buntun Bridge, at pag-ulan.",
+        message: "Kinukuha ang live na datos mula sa ESP32 sensor at Buntun Bridge.",
       },
     },
     ilo: {
@@ -131,7 +143,7 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
       },
       watch: {
         headline: "Agbantay kadagiti nababa a dalan",
-        message: `Adda tudo wenno agur-urnong a danum iti asideg ti ${input.place}. Kitaen dagiti kanal.`,
+        message: `Adda tudo wenno ngumatngato a danum idiay ${input.place} (Buntun ${riverText}).`,
       },
       warn: {
         headline: "Agsagana ken agannad",
@@ -141,9 +153,7 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
         headline: input.overrideReason
           ? "Sensor Alert: Layus iti Kalsada!"
           : "Pegged ti layus iti dalan",
-        message: input.overrideReason
-          ? `Sensor override (${input.overrideReason}). Saan a labsan ti nababa a kalsada idiay ${nodeLabel} babaen ti tricycle wenno lugan.`
-          : `Dumanon iti ${depthCm} cm ti danum idiay ${nodeLabel}. Liklikan dagiti malaylayus a kalsada.`,
+        message: `Dumanon iti ${depthCm} cm ti danum idiay ${nodeLabel}. Saan a labsan babaen ti tricycle wenno lugan.`,
       },
       critical: {
         headline: "Agtignay itan — kritikal ti layus!",
@@ -151,7 +161,7 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
       },
       nodata: {
         headline: "Kitkitaen ti karayan ken sensor…",
-        message: "Alaen ti live a datos manipud ESP32 sensor, Buntun Bridge, ken panawen.",
+        message: "Alaen ti live a datos manipud ESP32 sensor ken Buntun Bridge.",
       },
     },
   };
@@ -174,9 +184,11 @@ function deterministicFallback(input: MascotBriefingInput): MascotBriefingResult
         : `Current Threat Index is ${input.threatScore ?? 0}% based on Open-Meteo rain (${input.rainMaxPct ?? 0}%), Buntun River (${riverText}), and street depth (${depthCm} cm).`;
     } else {
       answer =
-        typeof input.clearanceM === "number"
-          ? `Street sits ${input.clearanceM >= 0 ? `+${input.clearanceM.toFixed(2)} m above` : `${Math.abs(input.clearanceM).toFixed(2)} m below`} projected 6-hour Cagayan River level (${riverText} now).`
-          : `Cagayan River at Buntun Bridge is currently ${riverText} with ${input.rainMaxPct ?? 0}% rain chance in the next 3 hours.`;
+        typeof input.marginM === "number" && typeof input.triggerStageM === "number"
+          ? input.marginM >= 0
+            ? `Cagayan River at Buntun is ${riverText} — still ${input.marginM.toFixed(2)} m below this street's ${input.triggerStageM.toFixed(2)} m historical flood trigger (${input.observationCount ?? 0} observations).`
+            : `Cagayan River at Buntun (${riverText}) has exceeded this street's ${input.triggerStageM.toFixed(2)} m historical flood trigger by ${Math.abs(input.marginM).toFixed(2)} m.`
+          : `Cagayan River at Buntun Bridge is currently ${riverText} with ${input.rainMaxPct ?? 0}% rain chance. No historical flood trigger stage is anchored for this street yet.`;
     }
   }
 
@@ -211,6 +223,11 @@ export const getMascotBriefing = createServerFn({ method: "POST" })
             ? "natural conversational Ilocano (Cagayan Valley)"
             : "clear, friendly Philippine English";
 
+      const triggerContext =
+        typeof data.triggerStageM === "number" && typeof data.marginM === "number"
+          ? `${data.triggerStageM.toFixed(2)} m (${data.triggerConfidence ?? "estimated"}, ${data.observationCount ?? 0} obs) — current margin: ${data.marginM.toFixed(2)} m below trigger`
+          : "Unanchored (no historical flood trigger stage recorded yet)";
+
       const prompt = [
         `You are HydroBuddy, the friendly local flood-watch mascot for Tuguegarao City, Cagayan.`,
         `Write strictly in ${langName}.`,
@@ -221,13 +238,16 @@ export const getMascotBriefing = createServerFn({ method: "POST" })
         `- Sensor override active: ${data.overrideReason ?? "None"}`,
         `- Next 3h rain probability: ${data.rainMaxPct ?? 0}%`,
         `- Cagayan River at Buntun Bridge: ${typeof data.buntunCurrentM === "number" ? `${data.buntunCurrentM.toFixed(2)} m` : "normal"}`,
-        `- Street clearance above 6h projected river: ${typeof data.clearanceM === "number" ? `${data.clearanceM.toFixed(2)} m` : "unknown"}`,
+        `- Historical river flood trigger: ${triggerContext}`,
+        typeof data.hoursToTrigger === "number" && data.hoursToTrigger > 0
+          ? `- Estimated time to trigger at current rise rate: ~${data.hoursToTrigger.toFixed(1)} hours`
+          : "",
         data.question ? `- Resident question to answer: "${data.question}"` : "",
         `Rules:`,
         `1. Return valid JSON matching: {"headline": string, "message": string, "answer": string | null}.`,
         `2. "headline": max 6 words, punchy status title.`,
-        `3. "message": 1-2 short sentences (max 28 words) giving practical local advice. If sensor override is active, explicitly explain that local street water depth triggered the alert even if rain is low.`,
-        `4. "answer": if a resident question was provided, answer it directly in 1-2 short sentences (mentioning tricycle/car passability if relevant); otherwise null.`,
+        `3. "message": 1-2 short sentences (max 28 words) giving practical local advice based on Buntun stage vs. historical flood trigger and street depth.`,
+        `4. "answer": if a resident question was provided, answer it directly in 1-2 short sentences; otherwise null.`,
       ]
         .filter(Boolean)
         .join("\n");

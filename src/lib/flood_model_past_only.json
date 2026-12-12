@@ -1,0 +1,34 @@
+{
+  "feature_set": "past_only",
+  "features": [
+    "r24",
+    "r48",
+    "r72",
+    "r168"
+  ],
+  "transform": "log1p of rain totals in mm (mean over upstream points)",
+  "issue_hour_local": 8,
+  "flood_stage_m": 10.0,
+  "positive_means": "Buntun >= 10.0 m within (1, 2) days",
+  "mu": [
+    1.861909840937922,
+    2.372222613067478,
+    2.6887115740086367,
+    3.4981237948554282
+  ],
+  "sd": [
+    1.3172691607511935,
+    1.3372780018057333,
+    1.3620245396944894,
+    1.331702400430076
+  ],
+  "weights": [
+    0.8360018808708052,
+    -0.2853781711046048,
+    0.7641808681530112,
+    0.9614509198371397
+  ],
+  "bias": -0.8492400284060636,
+  "threshold": 0.5,
+  "warning": "Trained on ~8 news-labeled floods. Proof of concept only."
+}

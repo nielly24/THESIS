@@ -1,247 +1,344 @@
 import { createServerFn } from "@tanstack/react-start";
-import { BUNTUN_STATION } from "./buntun.functions";
-import type { NoahStatus } from "./threat";
+import { createClient } from "@supabase/supabase-js";
+import type { FloodOutlook1to2Days, TimedStageReading } from "@/lib/buntunForecast";
+import type { NoahStatus } from "@/lib/threat";
+import {
+  computeNodeTrigger,
+  evaluateNodeStageMargin,
+  type FloodObservation,
+  type FloodType,
+  type ObservationConfidence,
+  type ObservationSource,
+  type StageMarginEvaluation,
+} from "@/lib/triggers";
 
-export interface SpatialEvaluationInput {
+export interface SpatialForecastInput {
   nodeId: string;
   nodeName: string;
   nodeLat: number;
   nodeLon: number;
   buntunCurrentM: number;
+  buntunObservedAt?: string;
+  buntunRiseRateMPerHr?: number;
   upstreamBasinRainMm6h: number;
   upstreamBasinRainMaxPct: number;
   localRainMax3Pct: number;
   noahStatus: NoahStatus;
   pagasaSignal: number;
-  localSensorDepthM: number; // ESP32 depth (simulated slider or live node)
+  localSensorDepthM: number;
+  outlook1to2d?: FloodOutlook1to2Days | null;
 }
 
-export type FloodMechanism =
-  | "RIVERINE_BACKFLOW"
-  | "URBAN_FLASH_FLOODING"
-  | "COMPOUND_FLOODING"
-  | "NORMAL_CONDITIONS";
-
-export interface SpatialForecastResult {
-  // Stage 2: Deterministic 6-hour Buntun projection
-  buntunCurrentM: number;
-  deltaLBasinM: number;
-  deltaLAdvisoryM: number;
-  buntunProjected6hM: number;
-
-  // Stage 3: Elevation & Hydraulic Head Delta
-  eBuntunDatumM: number;
-  eStreetNodeM: number;
-  deltaEM: number; // E_node - E_buntun
-  eRiverProjectedM: number; // E_buntun + L_projected
-  deltaHM: number; // E_street - E_river (<= 0 means backflow threshold breached)
-
-  // Stage 4: Classification & Gemini Tactical Analysis
-  streetRiskLevel: "NORMAL" | "WARNING" | "CRITICAL";
-  mechanism: FloodMechanism;
-  primaryDriverLabel: string;
-  tacticalAssessment: string;
-  aiPowered: boolean;
+export interface SpatialForecastResult extends StageMarginEvaluation {
+  /** @deprecated Alias kept for backward compatibility; equals marginM */
+  deltaHM: number | null;
 }
 
-const elevationCache = new Map<string, { eNode: number; eBuntun: number }>();
+function getServerSupabase() {
+  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL ?? "";
+  const key =
+    process.env.SUPABASE_PUBLISHABLE_KEY ??
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+    "";
+  if (!url || !key) return null;
+  return createClient(url, key, { auth: { persistSession: false } });
+}
 
-async function fetchElevationPair(nodeLat: number, nodeLon: number): Promise<{ eNode: number; eBuntun: number }> {
-  const key = `${nodeLat.toFixed(5)},${nodeLon.toFixed(5)}`;
-  const cached = elevationCache.get(key);
-  if (cached) return cached;
+// In-memory fallback + deduplication guard across parallel node evaluations
+const recentBuntunBuffer: TimedStageReading[] = [];
+let lastPersistedReading: TimedStageReading | null = null;
+
+function appendMemoryReading(sample: TimedStageReading) {
+  const last = recentBuntunBuffer[recentBuntunBuffer.length - 1];
+  if (!last || sample.recordedAtMs - last.recordedAtMs >= 5 * 60_000) {
+    recentBuntunBuffer.push(sample);
+  } else {
+    recentBuntunBuffer[recentBuntunBuffer.length - 1] = sample;
+  }
+
+  const cutoff = Date.now() - 12 * 3_600_000;
+  while (recentBuntunBuffer.length > 0 && recentBuntunBuffer[0].recordedAtMs < cutoff) {
+    recentBuntunBuffer.shift();
+  }
+}
+
+async function syncAndFetchRecentBuntunReadings(
+  stageM: number,
+  observedAtIso?: string,
+): Promise<TimedStageReading[]> {
+  const parsedMs = observedAtIso ? Date.parse(observedAtIso) : Number.NaN;
+  const recordedAtMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+
+  if (Number.isFinite(stageM) && stageM > 0) {
+    appendMemoryReading({ stageM, recordedAtMs });
+  }
+
+  const supabase = getServerSupabase();
+  if (!supabase) {
+    return [...recentBuntunBuffer];
+  }
 
   try {
-    // Single Open-Meteo Elevation API call with both Node and Buntun coordinates
-    const url =
-      `https://api.open-meteo.com/v1/elevation` +
-      `?latitude=${nodeLat},${BUNTUN_STATION.lat}` +
-      `&longitude=${nodeLon},${BUNTUN_STATION.lon}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Elevation API ${res.status}`);
-    const json = (await res.json()) as { elevation?: number[] };
-    const eNode = json.elevation?.[0] ?? 17.5;
-    const eBuntun = json.elevation?.[1] ?? 15.0;
-    const pair = { eNode: Math.round(eNode * 100) / 100, eBuntun: Math.round(eBuntun * 100) / 100 };
-    elevationCache.set(key, pair);
-    return pair;
+    // Persist to Supabase at most once every 10 mins unless stage shifted >= 0.02m
+    const shouldPersist =
+      Number.isFinite(stageM) &&
+      stageM > 0 &&
+      (!lastPersistedReading ||
+        recordedAtMs - lastPersistedReading.recordedAtMs >= 10 * 60_000 ||
+        Math.abs(stageM - lastPersistedReading.stageM) >= 0.02);
+
+    if (shouldPersist) {
+      lastPersistedReading = { stageM, recordedAtMs };
+      await supabase.from("buntun_readings").insert({
+        stage_m: Number(stageM.toFixed(2)),
+        recorded_at: new Date(recordedAtMs).toISOString(),
+        source: observedAtIso ? "pagasa_buntun" : "hydrocast_poll",
+      });
+    }
+
+    const cutoffIso = new Date(Date.now() - 12 * 3_600_000).toISOString();
+    const { data, error } = await supabase
+      .from("buntun_readings")
+      .select("stage_m, recorded_at")
+      .gte("recorded_at", cutoffIso)
+      .order("recorded_at", { ascending: true })
+      .limit(100);
+
+    if (error || !data) {
+      return [...recentBuntunBuffer];
+    }
+
+    const combined: TimedStageReading[] = [
+      ...recentBuntunBuffer,
+      ...data.map((row) => ({
+        stageM: Number(row.stage_m),
+        recordedAtMs: Date.parse(String(row.recorded_at)),
+      })),
+    ].filter((r) => Number.isFinite(r.stageM) && Number.isFinite(r.recordedAtMs));
+
+    return combined;
   } catch {
-    // Safe fallback elevations for Tuguegarao / Buntun if offline
-    return { eNode: 17.5, eBuntun: 15.0 };
+    return [...recentBuntunBuffer];
   }
 }
 
-/**
- * Stage 2 & 3: Pure Deterministic Hydraulics
- * L_projected(t+6) = L_buntun + ΔL_basin + ΔL_advisory
- * ΔH = E_street - (E_buntun_datum + L_projected)
- */
-export function computeDeterministicHydraulics(
-  input: SpatialEvaluationInput,
-  eNode: number,
-  eBuntun: number,
-) {
-  // ΔL_basin: upstream Cagayan/Isabela watershed rainfall contribution over 6h
-  const deltaLBasinM = Math.round(
-    ((input.upstreamBasinRainMaxPct / 100) * 0.65 + input.upstreamBasinRainMm6h * 0.04) * 100,
-  ) / 100;
+async function fetchObservationsForNode(nodeId?: string): Promise<FloodObservation[]> {
+  const supabase = getServerSupabase();
+  if (!supabase) return [];
 
-  // ΔL_advisory: stepped surge offsets from PAGASA TCWS and flood advisories
-  const advisoryOffset =
-    input.noahStatus === "CRITICAL" ? 1.4 : input.noahStatus === "WARNING" ? 0.65 : 0;
-  const signalOffset = input.pagasaSignal >= 3 ? 1.2 : input.pagasaSignal === 2 ? 0.6 : input.pagasaSignal === 1 ? 0.25 : 0;
-  const deltaLAdvisoryM = Math.round((advisoryOffset + signalOffset) * 100) / 100;
+  let query = supabase
+    .from("flood_observations")
+    .select("*")
+    .order("entered_at", { ascending: false });
 
-  const buntunProjected6hM = Math.round((input.buntunCurrentM + deltaLBasinM + deltaLAdvisoryM) * 100) / 100;
-
-  const deltaEM = Math.round((eNode - eBuntun) * 100) / 100;
-  const eRiverProjectedM = Math.round((eBuntun + buntunProjected6hM) * 100) / 100;
-  const deltaHM = Math.round((eNode - eRiverProjectedM) * 100) / 100;
-
-  // Deterministic classification of flooding mechanism
-  const backflowThreat = deltaHM <= 0.25; // River stage equal to, above, or within 25 cm of street outfall
-  const localRunoffThreat = input.localRainMax3Pct >= 75 || input.localSensorDepthM >= 0.4;
-
-  let mechanism: FloodMechanism = "NORMAL_CONDITIONS";
-  let streetRiskLevel: "NORMAL" | "WARNING" | "CRITICAL" = "NORMAL";
-
-  if (backflowThreat && localRunoffThreat) {
-    mechanism = "COMPOUND_FLOODING";
-    streetRiskLevel = "CRITICAL";
-  } else if (backflowThreat) {
-    mechanism = "RIVERINE_BACKFLOW";
-    streetRiskLevel = deltaHM <= 0 ? "CRITICAL" : "WARNING";
-  } else if (localRunoffThreat) {
-    mechanism = "URBAN_FLASH_FLOODING";
-    streetRiskLevel = input.localSensorDepthM >= 0.8 || input.localRainMax3Pct >= 90 ? "CRITICAL" : "WARNING";
+  if (nodeId) {
+    query = query.eq("node_id", nodeId);
   }
 
-  return {
-    deltaLBasinM,
-    deltaLAdvisoryM,
-    buntunProjected6hM,
-    deltaEM,
-    eRiverProjectedM,
-    deltaHM,
-    mechanism,
-    streetRiskLevel,
-  };
+  const { data, error } = await query;
+  if (error || !data) return [];
+  return data as FloodObservation[];
 }
-
-const DRIVER_LABELS: Record<FloodMechanism, string> = {
-  RIVERINE_BACKFLOW: "Riverine Backflow (Buntun Outfall Surge)",
-  URBAN_FLASH_FLOODING: "Urban Flash Flooding (Local Surface Runoff)",
-  COMPOUND_FLOODING: "Compound Flooding (River Backflow + Heavy Runoff)",
-  NORMAL_CONDITIONS: "Normal Drainage Gravity Flow",
-};
 
 export const evaluateStreetNodeSpatial = createServerFn({ method: "POST" })
-  .inputValidator((data: SpatialEvaluationInput) => data)
+  .inputValidator((data: SpatialForecastInput) => data)
   .handler(async ({ data }): Promise<SpatialForecastResult> => {
-    const { eNode, eBuntun } = await fetchElevationPair(data.nodeLat, data.nodeLon);
-    const hyd = computeDeterministicHydraulics(data, eNode, eBuntun);
+    const [observations, recentBuntunReadings] = await Promise.all([
+      fetchObservationsForNode(data.nodeId),
+      syncAndFetchRecentBuntunReadings(data.buntunCurrentM, data.buntunObservedAt),
+    ]);
 
-    const fallbackAssessment = buildDeterministicAssessment(data, hyd, eNode, eBuntun);
-    const apiKey = process.env.GEMINI_API_KEY;
+    const trigger = computeNodeTrigger(data.nodeId, observations);
 
-    if (!apiKey) {
-      return {
-        buntunCurrentM: data.buntunCurrentM,
-        deltaLBasinM: hyd.deltaLBasinM,
-        deltaLAdvisoryM: hyd.deltaLAdvisoryM,
-        buntunProjected6hM: hyd.buntunProjected6hM,
-        eBuntunDatumM: eBuntun,
-        eStreetNodeM: eNode,
-        deltaEM: hyd.deltaEM,
-        eRiverProjectedM: hyd.eRiverProjectedM,
-        deltaHM: hyd.deltaHM,
-        streetRiskLevel: hyd.streetRiskLevel,
-        mechanism: hyd.mechanism,
-        primaryDriverLabel: DRIVER_LABELS[hyd.mechanism],
-        tacticalAssessment: fallbackAssessment,
-        aiPowered: false,
-      };
-    }
+    const evaluation = evaluateNodeStageMargin({
+      nodeId: data.nodeId,
+      trigger,
+      buntunCurrentM: data.buntunCurrentM,
+      buntunRiseRateMPerHr: data.buntunRiseRateMPerHr ?? 0,
+      recentBuntunReadings,
+      outlook1to2d: data.outlook1to2d ?? null,
+      upstreamBasinRainMm6h: data.upstreamBasinRainMm6h,
+      localRainMax3Pct: data.localRainMax3Pct,
+      noahStatus: data.noahStatus,
+      pagasaSignal: data.pagasaSignal,
+      localSensorDepthM: data.localSensorDepthM,
+    });
 
-    const prompt = `You are HydroCast's Edge-AI Spatial Hydrologist for ${data.nodeName} in Tuguegarao City.
-All hydraulic numbers below were computed deterministically—do NOT alter them:
-- Buntun Current Level (L_buntun): ${data.buntunCurrentM} m | Projected +6h Level (L_projected): ${hyd.buntunProjected6hM} m
-- Buntun Ground Datum (E_buntun): ${eBuntun} m ASL | Street Node Elevation (E_street): ${eNode} m ASL
-- Elevation Delta (ΔE): ${hyd.deltaEM >= 0 ? "+" : ""}${hyd.deltaEM} m
-- Projected River Surface Elevation (E_river): ${hyd.eRiverProjectedM} m ASL
-- Hydraulic Head Delta (ΔH = E_street - E_river): ${hyd.deltaHM >= 0 ? "+" : ""}${hyd.deltaHM} m (<= 0 m means river water pushes backwards into street storm drains)
-- Local Open-Meteo Rain Probability (next 3h): ${data.localRainMax3Pct}% | PAGASA Flood Advisory: ${data.noahStatus}
-- Local ESP32 Street Ultrasonic Depth: ${data.localSensorDepthM.toFixed(2)} m
-- Deterministic Mechanism Classification: ${hyd.mechanism}
-
-Write a concise 2-sentence tactical briefing for the Barangay Captain explaining WHY ${data.nodeName} is safe or flooding (explicitly contrasting riverine backflow vs. local surface runoff using ΔH) and what action to take in the next 2–6 hours. Output plain text only, no markdown.`;
-
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-        },
-      );
-      if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
-      };
-      const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (!text) throw new Error("Empty Gemini response");
-
-      return {
-        buntunCurrentM: data.buntunCurrentM,
-        deltaLBasinM: hyd.deltaLBasinM,
-        deltaLAdvisoryM: hyd.deltaLAdvisoryM,
-        buntunProjected6hM: hyd.buntunProjected6hM,
-        eBuntunDatumM: eBuntun,
-        eStreetNodeM: eNode,
-        deltaEM: hyd.deltaEM,
-        eRiverProjectedM: hyd.eRiverProjectedM,
-        deltaHM: hyd.deltaHM,
-        streetRiskLevel: hyd.streetRiskLevel,
-        mechanism: hyd.mechanism,
-        primaryDriverLabel: DRIVER_LABELS[hyd.mechanism],
-        tacticalAssessment: text,
-        aiPowered: true,
-      };
-    } catch {
-      return {
-        buntunCurrentM: data.buntunCurrentM,
-        deltaLBasinM: hyd.deltaLBasinM,
-        deltaLAdvisoryM: hyd.deltaLAdvisoryM,
-        buntunProjected6hM: hyd.buntunProjected6hM,
-        eBuntunDatumM: eBuntun,
-        eStreetNodeM: eNode,
-        deltaEM: hyd.deltaEM,
-        eRiverProjectedM: hyd.eRiverProjectedM,
-        deltaHM: hyd.deltaHM,
-        streetRiskLevel: hyd.streetRiskLevel,
-        mechanism: hyd.mechanism,
-        primaryDriverLabel: DRIVER_LABELS[hyd.mechanism],
-        tacticalAssessment: fallbackAssessment,
-        aiPowered: false,
-      };
-    }
+    return {
+      ...evaluation,
+      deltaHM: evaluation.marginM,
+    };
   });
 
-function buildDeterministicAssessment(
-  data: SpatialEvaluationInput,
-  hyd: ReturnType<typeof computeDeterministicHydraulics>,
-  eNode: number,
-  eBuntun: number,
-): string {
-  if (hyd.mechanism === "COMPOUND_FLOODING") {
-    return `Projected Buntun stage (${hyd.buntunProjected6hM} m, E_river ${hyd.eRiverProjectedM} m ASL) breaches ${data.nodeName}'s outfall elevation (${eNode} m ASL, ΔH = ${hyd.deltaHM} m) while local rain (${data.localRainMax3Pct}%) drives heavy surface runoff. Initiate pre-emptive low-lying evacuation and barricade storm-drain backflow zones immediately.`;
-  }
-  if (hyd.mechanism === "RIVERINE_BACKFLOW") {
-    return `Cagayan River stage at Buntun (${hyd.buntunProjected6hM} m projected) reduces hydraulic head delta to ΔH = ${hyd.deltaHM} m against ${data.nodeName} (${eNode} m vs Buntun ${eBuntun} m ASL), causing river water to back up through drainage culverts even without heavy local rain. Monitor culvert outfalls and alert residents in depressed street sections.`;
-  }
-  if (hyd.mechanism === "URBAN_FLASH_FLOODING") {
-    return `River elevation remains safely below ${data.nodeName} (ΔH = +${hyd.deltaHM} m), so flooding is driven by local surface runoff (${data.localRainMax3Pct}% rain probability, ${data.localSensorDepthM.toFixed(2)} m street sensor depth) overwhelming storm drains. Clear street catch basins and warn motorists of localized ponding.`;
-  }
-  return `${data.nodeName} maintains a positive hydraulic head buffer of +${hyd.deltaHM} m above projected Cagayan River stage (${hyd.buntunProjected6hM} m at Buntun), allowing normal gravity drainage. Continue routine telemetry monitoring.`;
+export const listFloodObservations = createServerFn({ method: "GET" }).handler(
+  async (): Promise<FloodObservation[]> => {
+    return fetchObservationsForNode();
+  },
+);
+
+export interface CreateObservationInput {
+  node_id: string;
+  buntun_stage_m: number;
+  observed_date: string;
+  event_name: string;
+  source: ObservationSource;
+  flood_type: FloodType;
+  depth_cm?: number | null;
+  confidence: ObservationConfidence;
+  status?: "active" | "pending";
+  notes?: string | null;
+  entered_by?: string;
 }
+
+export const createFloodObservation = createServerFn({ method: "POST" })
+  .inputValidator((data: CreateObservationInput) => data)
+  .handler(async ({ data }) => {
+    if (data.buntun_stage_m < 1.0 || data.buntun_stage_m > 20.0) {
+      throw new Error("Buntun stage must be between 1.0 m and 20.0 m.");
+    }
+    const supabase = getServerSupabase();
+    if (!supabase) {
+      throw new Error("Supabase environment variables are missing.");
+    }
+
+    const { data: inserted, error } = await supabase
+      .from("flood_observations")
+      .insert({
+        node_id: data.node_id,
+        buntun_stage_m: Number(data.buntun_stage_m.toFixed(2)),
+        observed_date: data.observed_date,
+        event_name: data.event_name.trim(),
+        source: data.source,
+        flood_type: data.flood_type,
+        depth_cm: typeof data.depth_cm === "number" ? data.depth_cm : null,
+        confidence: data.confidence,
+        status: data.status ?? "active",
+        notes: data.notes?.trim() || null,
+        entered_by: data.entered_by?.trim() || "admin",
+      })
+      .select("*")
+      .single();
+
+    if (error) throw new Error(error.message);
+    return inserted as FloodObservation;
+  });
+
+export const updateFloodObservationStatus = createServerFn({ method: "POST" })
+  .inputValidator(
+    (data: {
+      id: string;
+      status: "active" | "superseded";
+      flood_type?: FloodType;
+      confidence?: ObservationConfidence;
+      actor?: string;
+      reason?: string;
+    }) => data,
+  )
+  .handler(async ({ data }) => {
+    const supabase = getServerSupabase();
+    if (!supabase) {
+      throw new Error("Supabase environment variables are missing.");
+    }
+
+    const patch: Record<string, unknown> = {
+      status: data.status,
+    };
+    if (data.flood_type) patch.flood_type = data.flood_type;
+    if (data.confidence) patch.confidence = data.confidence;
+
+    if (data.status === "superseded") {
+      patch.superseded_at = new Date().toISOString();
+      patch.superseded_by = data.actor ?? "admin";
+      patch.supersede_reason = data.reason ?? "Superseded via admin panel";
+    } else {
+      patch.superseded_at = null;
+      patch.superseded_by = null;
+      patch.supersede_reason = null;
+    }
+
+    const { data: updated, error } = await supabase
+      .from("flood_observations")
+      .update(patch)
+      .eq("id", data.id)
+      .select("*")
+      .single();
+
+    if (error) throw new Error(error.message);
+    return updated as FloodObservation;
+  });
+
+const MIN_TRIGGER_DEPTH_CM = 5.0;
+const ELEVATED_BUNTUN_STAGE_M = 5.5;
+const MIN_BUNTUN_RISE_M_PER_HR = 0.05;
+const AUTO_OBS_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+
+export interface AutoSensorObservationInput {
+  nodeId: string;
+  nodeName: string;
+  buntunCurrentM: number;
+  buntunRiseRateMPerHr?: number;
+  sensorDepthCm: number;
+}
+
+export const recordAutoSensorObservation = createServerFn({ method: "POST" })
+  .inputValidator((data: AutoSensorObservationInput) => data)
+  .handler(async ({ data }) => {
+    const riseRate = data.buntunRiseRateMPerHr ?? 0;
+    const riverElevated =
+      data.buntunCurrentM >= ELEVATED_BUNTUN_STAGE_M ||
+      riseRate >= MIN_BUNTUN_RISE_M_PER_HR;
+
+    // Ignore dry readings or local rain ponding when Buntun Bridge is at normal baseline
+    if (data.sensorDepthCm < MIN_TRIGGER_DEPTH_CM || !riverElevated) {
+      return { created: false as const, reason: "Threshold not met" };
+    }
+
+    const supabase = getServerSupabase();
+    if (!supabase) {
+      return { created: false as const, reason: "Supabase not configured" };
+    }
+
+    const cooldownCutoff = new Date(Date.now() - AUTO_OBS_COOLDOWN_MS).toISOString();
+
+    // Skip if this node already has a pending sensor event or one logged in the last 12h
+    const { data: existing } = await supabase
+      .from("flood_observations")
+      .select("id")
+      .eq("node_id", data.nodeId)
+      .eq("source", "own_sensor")
+      .or(`status.eq.pending,entered_at.gte.${cooldownCutoff}`)
+      .limit(1);
+
+    if (existing && existing.length > 0) {
+      return { created: false as const, reason: "Pending or recent observation exists" };
+    }
+
+    // Format date in Asia/Manila (UTC+8)
+    const manilaDate = new Date(Date.now() + 8 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
+    const { data: inserted, error } = await supabase
+      .from("flood_observations")
+      .insert({
+        node_id: data.nodeId,
+        buntun_stage_m: Number(data.buntunCurrentM.toFixed(2)),
+        observed_date: manilaDate,
+        event_name: `Sensor water onset (${data.sensorDepthCm.toFixed(1)} cm)`,
+        source: "own_sensor",
+        flood_type: "river_overflow",
+        depth_cm: Number(data.sensorDepthCm.toFixed(1)),
+        confidence: "medium",
+        status: "pending",
+        notes: `Auto-captured when ${data.nodeName} reached ${data.sensorDepthCm.toFixed(1)} cm while Buntun Bridge read ${data.buntunCurrentM.toFixed(2)} m.`,
+        entered_by: "system:esp32-detector",
+      })
+      .select("*")
+      .single();
+
+    if (error) {
+      return { created: false as const, reason: error.message };
+    }
+
+    return { created: true as const, observation: inserted as FloodObservation };
+  });

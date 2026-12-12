@@ -1,5 +1,5 @@
 import { createFileRoute, ClientOnly } from "@tanstack/react-router";
-import { useEffect, useState, lazy, Suspense } from "react";
+import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
 import { HydroBuddy, type BuddyLevel } from "@/components/HydroBuddy";
@@ -7,11 +7,13 @@ import { NodePanel } from "@/components/NodePanel";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { hasRealTelemetry } from "@/lib/api";
 import { getBuntunStatus } from "@/lib/buntun.functions";
+import type { FloodOutlook1to2Days } from "@/lib/buntunForecast";
 import { getNoahStatus } from "@/lib/noah.functions";
 import { getPagasaSignal } from "@/lib/pagasa.functions";
 import { riskColor, riskLabel } from "@/lib/risk";
 import {
   evaluateStreetNodeSpatial,
+  recordAutoSensorObservation,
   type SpatialForecastResult,
 } from "@/lib/spatial.functions";
 import {
@@ -21,6 +23,7 @@ import {
   type ThreatBreakdown,
 } from "@/lib/threat";
 import type { RiskLevel } from "@/lib/types";
+import { getUpstreamFloodOutlook } from "@/lib/upstreamRain.functions";
 
 const FloodMap = lazy(() =>
   import("@/components/FloodMap").then((m) => ({ default: m.FloodMap })),
@@ -94,12 +97,16 @@ function DashboardPage() {
   const getBuntunFn = useServerFn(getBuntunStatus);
   const getNoahFn = useServerFn(getNoahStatus);
   const getPagasaFn = useServerFn(getPagasaSignal);
+  const getUpstreamOutlookFn = useServerFn(getUpstreamFloodOutlook);
   const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
+  const recordAutoObsFn = useServerFn(recordAutoSensorObservation);
 
   const { statuses, telemetryByNode, isLoading } = useNodeStatuses();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
   const [spatialByNode, setSpatialByNode] = useState<Record<string, SpatialForecastResult>>({});
+  const [outlook1to2d, setOutlook1to2d] = useState<FloodOutlook1to2Days | null>(null);
+  const prevDepthCmRef = useRef<Record<string, number>>({});
 
   const [buntunCurrentM, setBuntunCurrentM] = useState<number | undefined>(undefined);
   const [rainMaxPct, setRainMaxPct] = useState<number>(0);
@@ -141,7 +148,7 @@ function DashboardPage() {
     };
   });
 
-  // Rank all nodes from highest risk / lowest river clearance to safest
+  // Rank all nodes: highest threat score -> deepest live water -> smallest margin below trigger
   const rankedStatuses = [...calibratedStatuses].sort((a, b) => {
     const scoreA = breakdownByNode[a.node.node_id]?.total ?? 0;
     const scoreB = breakdownByNode[b.node.node_id]?.total ?? 0;
@@ -149,9 +156,9 @@ function DashboardPage() {
 
     if (b.waterLevelCm !== a.waterLevelCm) return b.waterLevelCm - a.waterLevelCm;
 
-    const da = spatialByNode[a.node.node_id]?.deltaHM ?? Infinity;
-    const db = spatialByNode[b.node.node_id]?.deltaHM ?? Infinity;
-    return da - db;
+    const ma = spatialByNode[a.node.node_id]?.marginM ?? Infinity;
+    const mb = spatialByNode[b.node.node_id]?.marginM ?? Infinity;
+    return ma - mb;
   });
 
   const nodeIdsKey = statuses.map((s) => s.node.node_id).join(",");
@@ -162,11 +169,12 @@ function DashboardPage() {
 
     async function syncSpatial() {
       try {
-        const [buntun, rain, noahLive, pagasaLive] = await Promise.all([
+        const [buntun, rain, noahLive, pagasaLive, upstreamOutlook] = await Promise.all([
           getBuntunFn().catch(() => null),
           fetchOpenMeteoRain().catch(() => null),
           getNoahFn().catch(() => null),
           getPagasaFn().catch(() => null),
+          getUpstreamOutlookFn().catch(() => null),
         ]);
 
         if (cancelled) return;
@@ -180,6 +188,7 @@ function DashboardPage() {
         setRainMaxPct(currentRainPct);
         setNoahStatus(currentNoah);
         setPagasaSignal(currentSignal);
+        if (upstreamOutlook) setOutlook1to2d(upstreamOutlook);
 
         const entries = await Promise.all(
           calibratedStatuses.map(async (s) => {
@@ -190,19 +199,41 @@ function DashboardPage() {
                 nodeLat: s.node.latitude,
                 nodeLon: s.node.longitude,
                 buntunCurrentM: currentRiverM,
+                buntunObservedAt: buntun?.observedAt,
                 upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
                 upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
                 localRainMax3Pct: currentRainPct,
                 noahStatus: currentNoah,
                 pagasaSignal: currentSignal,
                 localSensorDepthM: s.waterLevelCm / 100,
+                outlook1to2d: upstreamOutlook,
               },
             });
             return [s.node.node_id, res] as const;
           }),
         );
         if (!cancelled) {
-          setSpatialByNode(Object.fromEntries(entries));
+          const nextSpatial = Object.fromEntries(entries);
+          setSpatialByNode(nextSpatial);
+
+          // Auto-propose a pending trigger observation on dry-to-wet water onset
+          for (const s of calibratedStatuses) {
+            const prevCm = prevDepthCmRef.current[s.node.node_id] ?? 0;
+            const currentCm = s.waterLevelCm;
+            prevDepthCmRef.current[s.node.node_id] = currentCm;
+
+            if (prevCm < 5.0 && currentCm >= 5.0) {
+              recordAutoObsFn({
+                data: {
+                  nodeId: s.node.node_id,
+                  nodeName: s.node.location_name,
+                  buntunCurrentM: currentRiverM,
+                  buntunRiseRateMPerHr: nextSpatial[s.node.node_id]?.buntunRiseRateMPerHr ?? 0,
+                  sensorDepthCm: currentCm,
+                },
+              }).catch(() => null);
+            }
+          }
         }
       } catch {
         // Ignore transient network errors
@@ -213,7 +244,15 @@ function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [nodeIdsKey, getBuntunFn, getNoahFn, getPagasaFn, evaluateSpatialFn]);
+  }, [
+    nodeIdsKey,
+    getBuntunFn,
+    getNoahFn,
+    getPagasaFn,
+    getUpstreamOutlookFn,
+    evaluateSpatialFn,
+    recordAutoObsFn,
+  ]);
 
   const selected = rankedStatuses.find((s) => s.node.node_id === selectedId) ?? null;
   const critical = rankedStatuses.filter(
@@ -222,11 +261,17 @@ function DashboardPage() {
   const barangayScope = formatBarangayScope(rankedStatuses);
   const highestRiskNode = rankedStatuses[0] ?? null;
 
-  const minFleetClearanceM = rankedStatuses.reduce<number | undefined>((min, s) => {
-    const d = spatialByNode[s.node.node_id]?.deltaHM;
-    if (typeof d !== "number") return min;
-    return min === undefined || d < min ? d : min;
-  }, undefined);
+  const tightestFleetSpatial = rankedStatuses.reduce<SpatialForecastResult | undefined>(
+    (tightest, s) => {
+      const sp = spatialByNode[s.node.node_id];
+      if (!sp || typeof sp.marginM !== "number") return tightest;
+      if (!tightest || typeof tightest.marginM !== "number" || sp.marginM < tightest.marginM) {
+        return sp;
+      }
+      return tightest;
+    },
+    undefined,
+  );
 
   const spatialToBuddyRisk = (sp?: SpatialForecastResult): RiskLevel => {
     if (!sp) return "safe";
@@ -246,6 +291,8 @@ function DashboardPage() {
   const targetNode = selected ?? highestRiskNode;
   const targetSpatial = targetNode ? spatialByNode[targetNode.node.node_id] : undefined;
   const targetBreakdown = targetNode ? breakdownByNode[targetNode.node.node_id] : undefined;
+  const activeSpatial = selected ? targetSpatial : tightestFleetSpatial;
+  const displaySpatial = activeSpatial ?? Object.values(spatialByNode)[0];
 
   const buddyLevel: BuddyLevel = (() => {
     if (!rankedStatuses.length || !targetNode) return "nodata";
@@ -272,19 +319,25 @@ function DashboardPage() {
       if (targetBreakdown?.overrideReason) {
         return `Sensor override active (${targetBreakdown.overrideReason}) at ${selected.node.location_name}.`;
       }
-      if (!targetSpatial) return undefined;
-
-      const { deltaHM } = targetSpatial;
       const streetWaterCm = selected.waterLevelCm;
       const waterNote =
         streetWaterCm > 0
           ? `Street sensor reads ${streetWaterCm.toFixed(1)} cm.`
           : "Road surface is dry (0.0 cm).";
 
-      if (deltaHM >= 0) {
-        return `${selected.node.location_name} is still +${deltaHM.toFixed(2)} m above Cagayan River (Buntun Bridge). ${waterNote}`;
+      if (
+        !targetSpatial ||
+        targetSpatial.marginM === null ||
+        targetSpatial.trigger.triggerStageM === null
+      ) {
+        return `${selected.node.location_name} has no historical Buntun flood trigger recorded yet. ${waterNote}`;
       }
-      return `${selected.node.location_name} is ${Math.abs(deltaHM).toFixed(2)} m below projected river level! ${waterNote}`;
+
+      const { marginM, trigger, buntunCurrentM: riverM } = targetSpatial;
+      if (marginM >= 0) {
+        return `Buntun is ${riverM.toFixed(2)} m — still ${marginM.toFixed(2)} m below ${selected.node.location_name}'s ${trigger.triggerStageM.toFixed(2)} m trigger (${trigger.observationCount} obs). ${waterNote}`;
+      }
+      return `Buntun (${riverM.toFixed(2)} m) exceeded ${selected.node.location_name}'s ${trigger.triggerStageM.toFixed(2)} m flood trigger by ${Math.abs(marginM).toFixed(2)} m! ${waterNote}`;
     }
 
     const riverNote =
@@ -313,11 +366,116 @@ function DashboardPage() {
         depthM={targetNode ? targetNode.waterLevelCm / 100 : 0}
         rainMaxPct={rainMaxPct}
         buntunCurrentM={buntunCurrentM}
-        clearanceM={selected ? targetSpatial?.deltaHM : minFleetClearanceM}
+        marginM={activeSpatial?.marginM ?? null}
+        triggerStageM={activeSpatial?.trigger.triggerStageM ?? null}
+        triggerConfidence={activeSpatial?.trigger.confidence}
+        observationCount={activeSpatial?.trigger.observationCount}
+        hoursToTrigger={activeSpatial?.hoursToTrigger ?? null}
         activeNodeName={selected ? selected.node.location_name : null}
       />
 
-      {/* 2. ONE-TAP STREET SELECTOR BAR (Solves mobile scrolling & overlapping map pins) */}
+      {/* 2. THREE-HORIZON FORECAST STRIP: Now | Next 6 Hours | Next 1-2 Days */}
+      <div className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-3">
+        {/* Horizon 1: Now (Ground Truth) */}
+        <div className="panel p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-primary">
+              1. Now · Live Street Sensor
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">Ground truth</span>
+          </div>
+          <div className="mt-1.5 font-mono text-xl font-bold tracking-tight">
+            {targetNode ? `${targetNode.waterLevelCm.toFixed(1)} cm` : "—"}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            {targetNode
+              ? `${targetNode.node.location_name} (${targetNode.waterLevelCm > 0 ? "water detected" : "road dry"})`
+              : "Waiting for street node telemetry"}
+          </p>
+        </div>
+
+        {/* Horizon 2: Next 6 Hours (Straight-line projection from fresh Buntun readings) */}
+        <div className="panel p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">
+              2. Next 6 Hours · Buntun Stage
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              Projected from recent readings
+            </span>
+          </div>
+          {displaySpatial?.projection6h.available &&
+          displaySpatial.projection6h.lowM !== null &&
+          displaySpatial.projection6h.highM !== null ? (
+            <>
+              <div className="mt-1.5 font-mono text-xl font-bold tracking-tight">
+                {displaySpatial.projection6h.lowM.toFixed(2)} –{" "}
+                {displaySpatial.projection6h.highM.toFixed(2)} m
+              </div>
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                Rate {displaySpatial.projection6h.riseRateMPerHr >= 0 ? "+" : ""}
+                {displaySpatial.projection6h.riseRateMPerHr.toFixed(2)} m/hr
+                {displaySpatial.projection6h.rateAccelerating
+                  ? " · Rate changing rapidly"
+                  : ` · ${displaySpatial.projection6h.sampleCount} fresh readings`}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="mt-1.5 text-sm font-semibold text-muted-foreground">
+                Not enough recent readings
+              </div>
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                Needs ≥ 2 Buntun readings with newest &lt; 3h old
+              </p>
+            </>
+          )}
+        </div>
+
+        {/* Horizon 3: Next 1-2 Days (Trained Upstream Rain Model) */}
+        <div className="panel p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">
+              3. Next 1–2 Days · Flood Outlook
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {outlook1to2d?.featureSetUsed === "with_fwd24"
+                ? "Past 7d + 24h forecast"
+                : "Past 7d basin rain"}
+            </span>
+          </div>
+          {outlook1to2d ? (
+            <>
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span
+                  className="font-mono text-xl font-bold tracking-tight"
+                  style={{
+                    color:
+                      outlook1to2d.tier === "warning"
+                        ? "var(--color-risk-critical)"
+                        : outlook1to2d.tier === "watch"
+                          ? "var(--color-risk-warn)"
+                          : "var(--color-risk-safe)",
+                  }}
+                >
+                  {outlook1to2d.percent}%
+                </span>
+                <span className="text-xs font-semibold uppercase">
+                  {outlook1to2d.tier}
+                </span>
+              </div>
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                P(Buntun ≥ {outlook1to2d.floodStageThresholdM.toFixed(0)}m) · 48h upstream rain:{" "}
+                {outlook1to2d.rainTotalsMm.r48} mm
+              </p>
+            </>
+          ) : (
+            <div className="mt-1.5 text-sm text-muted-foreground">Syncing basin rain…</div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. ONE-TAP STREET SELECTOR BAR */}
       {rankedStatuses.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
@@ -359,9 +517,9 @@ function DashboardPage() {
         </div>
       )}
 
-      {/* 3. PRIMARY WORKSPACE: Ranked Node List / Inspector FIRST on mobile, Side-by-Side on desktop */}
+      {/* 4. PRIMARY WORKSPACE: Ranked Node List / Inspector FIRST on mobile, Side-by-Side on desktop */}
       <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-[1fr_420px]">
-        {/* Ranked Street Nodes / Selected Node Inspector (order-1 on mobile, order-2 on desktop) */}
+        {/* Ranked Street Nodes / Selected Node Inspector */}
         <div className="order-1 h-auto lg:order-2 lg:h-[560px]">
           {selected ? (
             <NodePanel
@@ -379,7 +537,7 @@ function DashboardPage() {
           )}
         </div>
 
-        {/* Interactive Flood Map (order-2 on mobile, order-1 on desktop) */}
+        {/* Interactive Flood Map */}
         <div className="panel grid-bg relative order-2 h-[290px] overflow-hidden sm:h-[420px] lg:order-1 lg:h-[560px]">
           <ClientOnly fallback={<MapFallback />}>
             {mounted ? (
@@ -402,7 +560,7 @@ function DashboardPage() {
         </div>
       </div>
 
-      {/* 4. Fleet KPI Summary Strip */}
+      {/* 5. Fleet KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4">
         <SummaryCard
           label="Active nodes"
@@ -424,12 +582,12 @@ function DashboardPage() {
         <SummaryCard
           label="Last forecast"
           value="just now"
-          sub="Elevation + Open-Meteo"
+          sub="Buntun Gauge + Triggers"
           accent="var(--color-primary)"
         />
       </div>
 
-      {/* 5. Detailed Node Fleet Telemetry Table */}
+      {/* 6. Detailed Node Fleet Telemetry Table */}
       <div className="panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-border p-3.5 sm:p-4">
           <h2 className="text-sm font-semibold">Node fleet</h2>
@@ -543,7 +701,7 @@ function RankedNodesPanel({
       </div>
 
       <p className="mt-1 text-xs text-muted-foreground">
-        Ranked by live flood threat, water depth, and clearance above Cagayan River.
+        Ranked by live flood threat, water depth, and margin below historical Buntun flood trigger.
       </p>
 
       <div className="mt-3.5 flex flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
@@ -555,7 +713,6 @@ function RankedNodesPanel({
           statuses.map((s, idx) => {
             const spatial = spatialByNode[s.node.node_id];
             const breakdown = breakdownByNode[s.node.node_id];
-            const clearance = spatial?.deltaHM;
 
             return (
               <button
@@ -576,21 +733,25 @@ function RankedNodesPanel({
                     </div>
                     <div className="mt-0.5 pl-7 font-mono text-[10.5px] text-muted-foreground">
                       {s.node.node_id}
-                      {typeof clearance === "number" && (
-                        <>
-                          {" · "}
-                          <span
-                            className={
-                              clearance < 0
-                                ? "font-semibold text-risk-critical"
+                      {" · "}
+                      {spatial &&
+                      spatial.marginM !== null &&
+                      spatial.trigger.triggerStageM !== null ? (
+                        <span
+                          className={
+                            spatial.marginM <= 0
+                              ? "font-semibold text-risk-critical"
+                              : spatial.marginM <= 0.5
+                                ? "font-semibold text-risk-warn"
                                 : "text-muted-foreground"
-                            }
-                          >
-                            {clearance >= 0
-                              ? `+${clearance.toFixed(2)}m above river`
-                              : `${Math.abs(clearance).toFixed(2)}m below river`}
-                          </span>
-                        </>
+                          }
+                        >
+                          {spatial.marginM >= 0
+                            ? `${spatial.marginM.toFixed(2)}m below ${spatial.trigger.triggerStageM.toFixed(1)}m trigger (${spatial.trigger.observationCount} obs)`
+                            : `Exceeded ${spatial.trigger.triggerStageM.toFixed(1)}m trigger by ${Math.abs(spatial.marginM).toFixed(2)}m`}
+                        </span>
+                      ) : (
+                        <span>Unanchored · 0 obs</span>
                       )}
                     </div>
                   </div>
