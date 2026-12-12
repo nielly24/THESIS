@@ -26,31 +26,151 @@ interface Props {
   sensorDepthM: number;
 }
 
-function formatPlainDiagnosis(rawLabel: string, deltaHM: number): string {
+function numOrNull(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function numOr(val: unknown, fallback: number): number {
+  return numOrNull(val) ?? fallback;
+}
+
+function fmt(val: unknown, digits = 2, fallback = "—"): string {
+  const n = numOrNull(val);
+  return n !== null ? n.toFixed(digits) : fallback;
+}
+
+function strOr(val: unknown, fallback = ""): string {
+  return typeof val === "string" && val.trim().length > 0 ? val : fallback;
+}
+
+interface NormalizedSpatialView {
+  currentM: number;
+  projectedM: number;
+  has6hProjection: boolean;
+  netRiverChangeM: number;
+  marginM: number | null;
+  triggerStageM: number | null;
+  observationCount: number;
+  primaryDriverLabel: string;
+  deltaEM: number | null;
+  tacticalAssessment: string;
+  aiPowered: boolean;
+}
+
+function normalizeSpatial(
+  result: SpatialForecastResult,
+  buntun: BuntunLiveResult | null,
+  nodeName: string,
+  sensorDepthM: number,
+): NormalizedSpatialView {
+  const raw = result as unknown as Record<string, unknown>;
+
+  const currentM = numOr(result.buntunCurrentM, buntun?.currentLevelM ?? 3.8);
+  const legacyProjected6h = numOrNull(raw.buntunProjected6hM);
+  const projMidM =
+    legacyProjected6h ??
+    numOrNull(result.projectedStage6h?.midM) ??
+    numOrNull(result.projection6h?.midM) ??
+    currentM;
+
+  const has6hProjection =
+    legacyProjected6h !== null || result.projection6h?.available === true;
+
+  const deltaBasin = numOrNull(raw.deltaLBasinM);
+  const deltaAdv = numOrNull(raw.deltaLAdvisoryM);
+  const netRiverChangeM =
+    deltaBasin !== null && deltaAdv !== null
+      ? deltaBasin + deltaAdv
+      : has6hProjection
+        ? projMidM - currentM
+        : numOr(result.buntunRiseRateMPerHr, 0) * 6;
+
+  const marginM = numOrNull(result.marginM) ?? numOrNull(raw.deltaHM);
+  const triggerStageM =
+    numOrNull(result.trigger?.triggerStageM) ?? numOrNull(raw.eStreetNodeM);
+  const observationCount = numOr(result.trigger?.observationCount, 0);
+
+  const primaryDriverLabel =
+    strOr(raw.primaryDriverLabel) ||
+    strOr(result.trigger?.primarySourceLabel) ||
+    (marginM !== null && marginM <= 0
+      ? "Buntun Exceeded Flood Trigger"
+      : sensorDepthM >= 0.15
+        ? "Local Street Rain Accumulation"
+        : "Buntun Stage vs. Street Trigger");
+
+  const deltaEM = numOrNull(raw.deltaEM);
+
+  const fallbackTactical =
+    marginM !== null && triggerStageM !== null
+      ? marginM <= 0
+        ? `Buntun Bridge (${fmt(currentM, 2)} m) has exceeded ${nodeName}'s historical ${fmt(triggerStageM, 2)} m flood trigger by ${fmt(Math.abs(marginM), 2)} m (${observationCount} obs).`
+        : `Buntun Bridge is at ${fmt(currentM, 2)} m (${fmt(marginM, 2)} m below ${nodeName}'s ${fmt(triggerStageM, 2)} m historical flood trigger across ${observationCount} obs).`
+      : `Buntun Bridge is at ${fmt(currentM, 2)} m. ${nodeName} has no historical Buntun flood trigger recorded yet; monitoring live street depth (${fmt(sensorDepthM * 100, 1)} cm).`;
+
+  return {
+    currentM,
+    projectedM: projMidM,
+    has6hProjection,
+    netRiverChangeM,
+    marginM,
+    triggerStageM,
+    observationCount,
+    primaryDriverLabel,
+    deltaEM,
+    tacticalAssessment: strOr(raw.tacticalAssessment, fallbackTactical),
+    aiPowered: Boolean(raw.aiPowered),
+  };
+}
+
+function formatPlainDiagnosis(
+  rawLabel: string,
+  marginM: number | null,
+  sensorDepthM: number,
+): string {
   const lower = rawLabel.toLowerCase();
-  if (lower.includes("backflow") || lower.includes("overtop") || deltaHM <= 0) {
-    return "River Overflow / Backflow Risk";
+  if (
+    lower.includes("backflow") ||
+    lower.includes("overtop") ||
+    (marginM !== null && marginM <= 0)
+  ) {
+    return "River Overflow / Flood Trigger Reached";
   }
-  if (lower.includes("pluvial") || lower.includes("local") || lower.includes("runoff")) {
+  if (
+    lower.includes("pluvial") ||
+    lower.includes("local") ||
+    lower.includes("runoff") ||
+    sensorDepthM >= 0.15
+  ) {
     return "Local Street Rain Accumulation";
   }
   if (lower.includes("compound") || lower.includes("combined")) {
     return "High River + Heavy Street Rain";
   }
-  return "Normal — Rain Drains Freely";
+  if (marginM !== null && marginM <= 0.5) {
+    return "Approaching Street Flood Trigger";
+  }
+  return "Normal — Below Flood Trigger";
 }
 
-function formatPlainBriefing(result: SpatialForecastResult, nodeName: string): string {
-  const margin = Math.abs(result.deltaHM).toFixed(2);
-  const river6h = result.buntunProjected6hM.toFixed(2);
+function formatPlainBriefing(view: NormalizedSpatialView, nodeName: string): string {
+  const riverNow = fmt(view.currentM, 2);
+  const river6h = fmt(view.projectedM, 2);
 
-  if (result.deltaHM <= 0) {
-    return `${nodeName} is ${margin} m lower than the projected Cagayan River level (${river6h} m at Buntun Bridge). River water can back up into street drains—prepare for flooding and monitor water depth closely.`;
+  if (view.marginM === null || view.triggerStageM === null) {
+    return `Cagayan River at Buntun Bridge is currently ${riverNow} m. ${nodeName} does not have a historical river flood trigger recorded yet—continue monitoring live street sensor depth.`;
   }
-  if (result.deltaHM <= 0.5) {
-    return `${nodeName} is only ${margin} m above the projected Cagayan River level (${river6h} m at Buntun Bridge). Street drainage will slow down significantly if heavy rain occurs.`;
+
+  const absMargin = fmt(Math.abs(view.marginM), 2);
+  const triggerStr = fmt(view.triggerStageM, 2);
+
+  if (view.marginM <= 0) {
+    return `Cagayan River (${riverNow} m) is ${absMargin} m above ${nodeName}'s historical ${triggerStr} m flood trigger (6h projection: ${river6h} m). Prepare for river flooding and monitor street water depth closely.`;
   }
-  return `${nodeName} sits ${margin} m higher than the projected Cagayan River level (${river6h} m at Buntun Bridge), so street rainwater can drain freely into the river. No river flooding expected.`;
+  if (view.marginM <= 0.5) {
+    return `Cagayan River (${riverNow} m) is within ${absMargin} m of ${nodeName}'s ${triggerStr} m flood trigger (6h projection: ${river6h} m). Street drainage will slow down if heavy rain occurs.`;
+  }
+  return `Cagayan River (${riverNow} m) is ${absMargin} m below ${nodeName}'s ${triggerStr} m historical flood trigger (6h projection: ${river6h} m). No river overflow expected.`;
 }
 
 export function StreetSpatialCard({
@@ -91,6 +211,7 @@ export function StreetSpatialCard({
           nodeLat: activeNode.latitude,
           nodeLon: activeNode.longitude,
           buntunCurrentM: buntun?.currentLevelM ?? 3.8,
+          buntunObservedAt: buntun?.observedAt,
           upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
           upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
           localRainMax3Pct,
@@ -100,6 +221,8 @@ export function StreetSpatialCard({
         },
       });
       setResult(res);
+    } catch {
+      // Keep previous result on transient errors
     } finally {
       setLoading(false);
     }
@@ -124,7 +247,9 @@ export function StreetSpatialCard({
         ? "var(--color-risk-watch)"
         : "var(--color-risk-safe)";
 
-  const netRiverChangeM = result ? result.deltaLBasinM + result.deltaLAdvisoryM : 0;
+  const view = result
+    ? normalizeSpatial(result, buntun, activeNode.location_name, sensorDepthM)
+    : null;
 
   return (
     <div className="panel p-3.5 sm:p-5">
@@ -136,13 +261,13 @@ export function StreetSpatialCard({
               Street Flood &amp; River Level Check
             </h2>
             <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-              {result?.aiPowered ? "AI + Elevation Map" : "Elevation Model"}
+              {view?.aiPowered ? "AI + Trigger Model" : "Buntun Trigger Model"}
             </span>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             Compares Cagayan River height at Buntun Bridge against{" "}
             <span className="font-semibold text-foreground">{activeNode.location_name}</span>{" "}
-            road elevation to show whether street water can drain safely.
+            historical flood triggers to check street flood risk.
           </p>
         </div>
 
@@ -185,17 +310,16 @@ export function StreetSpatialCard({
         </div>
       </div>
 
-      {result && (
+      {view && (
         <div className="mt-3.5 flex flex-col gap-3.5 sm:mt-4 sm:gap-4">
           {/* Visual River Status Banner + Gauge + Trend + Street Cross-Section */}
           <BuntunVisualSection
-            result={result}
+            view={view}
             buntun={buntun}
             availableNodes={availableNodes}
             selectedNodeId={activeNode.node_id}
             onSelectNode={setSelectedNodeId}
             locationName={activeNode.location_name}
-            netRiverChangeM={netRiverChangeM}
             showTechDetails={showTechDetails}
           />
 
@@ -208,43 +332,55 @@ export function StreetSpatialCard({
                   {showTechDetails ? "Buntun +6h Level" : "River Forecast (6h)"}
                 </div>
                 <div className="mt-1 font-mono text-xl font-bold sm:text-2xl">
-                  {result.buntunProjected6hM.toFixed(2)}
+                  {fmt(view.projectedM, 2)}
                   <span className="ml-0.5 text-xs font-normal text-muted-foreground">m</span>
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                  Now {result.buntunCurrentM.toFixed(2)}m ·{" "}
-                  {netRiverChangeM > 0.01
-                    ? `Rising +${netRiverChangeM.toFixed(2)}m`
-                    : netRiverChangeM < -0.01
-                      ? `Receding ${netRiverChangeM.toFixed(2)}m`
-                      : "Steady"}
+                  Now {fmt(view.currentM, 2)}m ·{" "}
+                  {!view.has6hProjection
+                    ? "Need ≥2 fresh readings"
+                    : view.netRiverChangeM > 0.01
+                      ? `Rising +${fmt(view.netRiverChangeM, 2)}m`
+                      : view.netRiverChangeM < -0.01
+                        ? `Receding ${fmt(view.netRiverChangeM, 2)}m`
+                        : "Steady"}
                 </div>
               </div>
 
-              {/* Card 2: Safety Margin Above River */}
+              {/* Card 2: Safety Margin Below Trigger */}
               <div className="panel-elevated p-3.5">
                 <div className="text-[11px] font-medium text-muted-foreground">
-                  {showTechDetails ? "Drainage Buffer (ΔH)" : "Safety Margin Above River"}
+                  {showTechDetails ? "Trigger Margin (ΔH)" : "Safety Margin Below Trigger"}
                 </div>
                 <div
                   className="mt-1 font-mono text-xl font-bold sm:text-2xl"
                   style={{
                     color:
-                      result.deltaHM <= 0
-                        ? "var(--color-risk-critical)"
-                        : result.deltaHM <= 0.5
-                          ? "var(--color-risk-watch)"
-                          : "var(--color-risk-safe)",
+                      view.marginM === null
+                        ? "var(--color-muted-foreground)"
+                        : view.marginM <= 0
+                          ? "var(--color-risk-critical)"
+                          : view.marginM <= 0.5
+                            ? "var(--color-risk-watch)"
+                            : "var(--color-risk-safe)",
                   }}
                 >
-                  {result.deltaHM >= 0 ? "+" : ""}
-                  {result.deltaHM.toFixed(2)}
-                  <span className="ml-0.5 text-xs font-normal text-muted-foreground">m</span>
+                  {view.marginM !== null ? (
+                    <>
+                      {view.marginM >= 0 ? "+" : ""}
+                      {fmt(view.marginM, 2)}
+                      <span className="ml-0.5 text-xs font-normal text-muted-foreground">m</span>
+                    </>
+                  ) : (
+                    "Unanchored"
+                  )}
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                  {result.deltaHM <= 0
-                    ? `River ${Math.abs(result.deltaHM).toFixed(2)}m above street`
-                    : `Street ${result.deltaHM.toFixed(2)}m higher than river`}
+                  {view.marginM === null || view.triggerStageM === null
+                    ? "No historical trigger yet"
+                    : view.marginM <= 0
+                      ? `River ${fmt(Math.abs(view.marginM), 2)}m above ${fmt(view.triggerStageM, 1)}m trigger`
+                      : `${fmt(view.marginM, 2)}m below ${fmt(view.triggerStageM, 1)}m trigger`}
                 </div>
               </div>
 
@@ -255,13 +391,19 @@ export function StreetSpatialCard({
                 </div>
                 <div className="mt-1 text-xs font-semibold leading-snug" style={{ color: riskColor }}>
                   {showTechDetails
-                    ? result.primaryDriverLabel
-                    : formatPlainDiagnosis(result.primaryDriverLabel, result.deltaHM)}
+                    ? view.primaryDriverLabel
+                    : formatPlainDiagnosis(
+                        view.primaryDriverLabel,
+                        view.marginM,
+                        sensorDepthM,
+                      )}
                 </div>
                 <div className="mt-1 font-mono text-[10px] text-muted-foreground">
-                  {showTechDetails
-                    ? `ΔE: ${result.deltaEM >= 0 ? "+" : ""}${result.deltaEM.toFixed(1)}m ground diff`
-                    : `Road height: ${result.deltaEM >= 0 ? "+" : ""}${result.deltaEM.toFixed(1)}m vs river`}
+                  {view.deltaEM !== null
+                    ? `ΔE: ${view.deltaEM >= 0 ? "+" : ""}${fmt(view.deltaEM, 1)}m ground diff`
+                    : view.triggerStageM !== null
+                      ? `Trigger: ${fmt(view.triggerStageM, 2)}m (${view.observationCount} obs)`
+                      : "0 historical observations"}
                 </div>
               </div>
             </div>
@@ -282,8 +424,8 @@ export function StreetSpatialCard({
               </div>
               <p className="mt-2 text-xs leading-relaxed text-foreground sm:text-sm">
                 {showTechDetails
-                  ? result.tacticalAssessment
-                  : formatPlainBriefing(result, activeNode.location_name)}
+                  ? view.tacticalAssessment
+                  : formatPlainBriefing(view, activeNode.location_name)}
               </p>
             </div>
           </div>
@@ -298,22 +440,20 @@ export function StreetSpatialCard({
 /* ------------------------------------------------------------------ */
 
 function BuntunVisualSection({
-  result,
+  view,
   buntun,
   availableNodes,
   selectedNodeId,
   onSelectNode,
   locationName,
-  netRiverChangeM,
   showTechDetails,
 }: {
-  result: SpatialForecastResult;
+  view: NormalizedSpatialView;
   buntun: BuntunLiveResult | null;
   availableNodes: Node[];
   selectedNodeId: string;
   onSelectNode: (id: string) => void;
   locationName: string;
-  netRiverChangeM: number;
   showTechDetails: boolean;
 }) {
   const alertM = BUNTUN_STATION.alertM;       // 11.0m
@@ -321,11 +461,10 @@ function BuntunVisualSection({
   const criticalM = BUNTUN_STATION.criticalM; // 13.0m
   const gaugeMaxM = 14.0;
 
-  const currentM = result.buntunCurrentM;
-  const projectedM = result.buntunProjected6hM;
-  const streetM = result.eStreetNodeM;
-  const riverAslM = result.eRiverProjectedM;
-  const clearanceM = result.deltaHM;
+  const { currentM, projectedM, netRiverChangeM } = view;
+  const refTriggerM = view.triggerStageM ?? 10.0;
+  const clearanceM =
+    view.marginM !== null ? view.marginM : Number((refTriggerM - projectedM).toFixed(2));
   const isClear = clearanceM > 0;
 
   const stageStatus =
@@ -350,7 +489,7 @@ function BuntunVisualSection({
           : {
               label: "NORMAL",
               color: "var(--color-risk-safe)",
-              desc: `River is ${(alertM - currentM).toFixed(2)} m below the Alert level. ${
+              desc: `River is ${fmt(alertM - currentM, 2)} m below the Alert level. ${
                 projectedM < alertM
                   ? "No flood risk expected in the next 6 hours."
                   : "Projected to approach Alert level within 6 hours."
@@ -386,7 +525,7 @@ function BuntunVisualSection({
     .map((val, idx) => {
       const x = 34 + (idx / (historySamples.length - 1)) * (nowX - 34);
       const y = chartY(val);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
+      return `${fmt(x, 1)},${fmt(y, 1)}`;
     })
     .join(" ");
 
@@ -449,7 +588,7 @@ function BuntunVisualSection({
         <div className="grid grid-cols-3 gap-4 border-t border-border/60 pt-2.5 sm:flex sm:items-center sm:gap-6 sm:border-t-0 sm:pt-0">
           <div>
             <div className="font-mono text-base font-bold text-foreground sm:text-lg">
-              {currentM.toFixed(2)} m
+              {fmt(currentM, 2)} m
             </div>
             <div className="text-[10px] text-muted-foreground">Current height</div>
           </div>
@@ -458,12 +597,14 @@ function BuntunVisualSection({
               {trendText}
             </div>
             <div className="text-[10px] text-muted-foreground">
-              {netRiverChangeM >= 0 ? `+${netRiverChangeM.toFixed(2)}` : netRiverChangeM.toFixed(2)} m/6h
+              {netRiverChangeM >= 0 ? `+${fmt(netRiverChangeM, 2)}` : fmt(netRiverChangeM, 2)} m/6h
             </div>
           </div>
           <div>
             <div className="font-mono text-base font-bold text-foreground sm:text-lg">
-              {buntun?.dischargeM3s ? `${Math.round(buntun.dischargeM3s).toLocaleString()} m³/s` : "Baseflow"}
+              {typeof buntun?.dischargeM3s === "number" && Number.isFinite(buntun.dischargeM3s)
+                ? `${Math.round(buntun.dischargeM3s).toLocaleString()} m³/s`
+                : "Baseflow"}
             </div>
             <div className="text-[10px] text-muted-foreground">River flow</div>
           </div>
@@ -476,7 +617,7 @@ function BuntunVisualSection({
         <div className="panel-elevated flex flex-col justify-between p-3.5 sm:p-4">
           <div className="text-xs font-bold text-foreground">Water level now</div>
 
-          <svg viewBox="0 0 250 186" className="my-1.5 w-full overflow-visible" aria-label={`River level ${currentM.toFixed(2)} meters`}>
+          <svg viewBox="0 0 250 186" className="my-1.5 w-full overflow-visible" aria-label={`River level ${fmt(currentM, 2)} meters`}>
             <text x="24" y="20" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">14</text>
             <text x="24" y={gaugeY(alertM) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">11</text>
             <text x="24" y="170" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">0</text>
@@ -503,14 +644,14 @@ function BuntunVisualSection({
             <g transform={`translate(72, ${currentGaugeY - 11})`}>
               <polygon points="0,11 9,0 70,0 70,22 9,22" fill="var(--color-foreground)" />
               <text x="39" y="15" textAnchor="middle" fill="var(--color-background)" className="text-[11px] font-extrabold">
-                {currentM.toFixed(2)} m
+                {fmt(currentM, 2)} m
               </text>
             </g>
           </svg>
 
           <p className="text-[11px] text-muted-foreground">
             {currentM < alertM
-              ? `${(alertM - currentM).toFixed(2)} m to go before the Alert level.`
+              ? `${fmt(alertM - currentM, 2)} m to go before the Alert level.`
               : "Alert threshold reached."}
           </p>
         </div>
@@ -572,7 +713,7 @@ function BuntunVisualSection({
               textAnchor="middle"
               className="fill-foreground text-[11px] font-extrabold"
             >
-              {currentM.toFixed(2)} m
+              {fmt(currentM, 2)} m
             </text>
             <text
               x={(nowX + endX) / 2}
@@ -594,14 +735,14 @@ function BuntunVisualSection({
           </p>
         </div>
 
-        {/* Card 3: Street vs. river Cross-Section with Inline Node Selector */}
+        {/* Card 3: Street trigger vs. river Cross-Section */}
         <div className="panel-elevated flex flex-col justify-between p-3.5 sm:p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-bold text-foreground">Street vs. river</div>
+            <div className="text-xs font-bold text-foreground">Street trigger vs. river</div>
 
             {availableNodes.length > 1 ? (
               <select
-                aria-label="Select street node to compare elevation"
+                aria-label="Select street node to compare trigger stage"
                 value={selectedNodeId}
                 onChange={(e) => onSelectNode(e.target.value)}
                 className="rounded-full border border-border bg-panel px-2.5 py-1 font-mono text-[11px] font-bold text-foreground transition-colors hover:border-primary/60"
@@ -614,12 +755,12 @@ function BuntunVisualSection({
               </select>
             ) : (
               <span className="rounded-full border border-border bg-panel px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                {locationName} · AMSL
+                {locationName}
               </span>
             )}
           </div>
 
-          <svg viewBox="0 0 430 175" className="my-1.5 w-full" aria-label={`Street at ${streetM}m versus river at ${riverAslM}m`}>
+          <svg viewBox="0 0 430 175" className="my-1.5 w-full" aria-label={`Trigger ${fmt(refTriggerM, 1)}m versus river ${fmt(projectedM, 2)}m`}>
             {/* Channel Air Background */}
             <rect
               x="10"
@@ -658,10 +799,12 @@ function BuntunVisualSection({
               strokeLinecap="round"
             />
             <text x="16" y="34" className="fill-foreground text-[11px] font-extrabold">
-              Street {streetM.toFixed(1)} m above sea
+              {view.triggerStageM !== null
+                ? `Trigger ${fmt(refTriggerM, 1)} m at Buntun`
+                : `Flood stage ${fmt(refTriggerM, 1)} m ref`}
             </text>
 
-            {/* Dashed Street Elevation Reference Line Across Channel */}
+            {/* Dashed Street Trigger Reference Line Across Channel */}
             <line
               x1="125"
               y1="46"
@@ -693,7 +836,7 @@ function BuntunVisualSection({
             />
 
             <text x="221" y="111" textAnchor="middle" fill="#082f49" className="text-[10.5px] font-extrabold">
-              River {riverAslM.toFixed(2)} m above sea
+              River {fmt(projectedM, 2)} m stage
             </text>
 
             {/* Vertical Clearance Double Arrow */}
@@ -732,20 +875,22 @@ function BuntunVisualSection({
                 className="text-[10.5px] font-extrabold"
               >
                 {isClear
-                  ? `${clearanceM.toFixed(2)} m clearance`
-                  : `${Math.abs(clearanceM).toFixed(2)} m over street!`}
+                  ? `${fmt(clearanceM, 2)} m margin`
+                  : `${fmt(Math.abs(clearanceM), 2)} m over trigger!`}
               </text>
             </g>
 
             <text x="18" y="150" className="fill-muted-foreground text-[10px] font-semibold">
-              Sea level reference (not to scale)
+              Buntun Bridge gauge reference (not to scale)
             </text>
           </svg>
 
           <p className="text-[11px] text-muted-foreground">
-            {isClear
-              ? `Street stays dry unless the river rises ${clearanceM.toFixed(2)} m above its projected height.`
-              : "Projected river level exceeds street ground elevation."}
+            {view.triggerStageM === null
+              ? `No historical river trigger recorded for ${locationName} yet.`
+              : isClear
+                ? `Street stays clear unless Buntun rises ${fmt(clearanceM, 2)} m more.`
+                : "Buntun river level has reached or exceeded this street's flood trigger."}
           </p>
         </div>
       </div>
