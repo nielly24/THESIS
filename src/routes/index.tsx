@@ -39,6 +39,12 @@ export const Route = createFileRoute("/")({
   ),
 });
 
+function fmtNum(val: unknown, digits = 1, fallback = "—"): string {
+  return typeof val === "number" && Number.isFinite(val)
+    ? val.toFixed(digits)
+    : fallback;
+}
+
 function computeRiseRateCmPerMin(
   logs: Array<{ water_depth_cm?: number | null; recorded_at?: string | null }>,
 ): number {
@@ -60,7 +66,7 @@ function computeRiseRateCmPerMin(
   if (elapsedMin <= 0 || elapsedMin > 30) return 0;
 
   const rate = (valid[0].depthCm - valid[1].depthCm) / elapsedMin;
-  return rate > 0 ? Number(rate.toFixed(2)) : 0;
+  return Number.isFinite(rate) && rate > 0 ? Number(rate.toFixed(2)) : 0;
 }
 
 function scoreToRiskLevel(total: number, currentCm: number): RiskLevel {
@@ -120,7 +126,11 @@ function DashboardPage() {
   const breakdownByNode: Record<string, ThreatBreakdown> = {};
   const calibratedStatuses = statuses.map((s) => {
     const hasLive = hasRealTelemetry(s.node.node_id);
-    const currentCm = hasLive ? s.waterLevelCm : 0;
+    const rawCm =
+      typeof s.waterLevelCm === "number" && Number.isFinite(s.waterLevelCm)
+        ? s.waterLevelCm
+        : 0;
+    const currentCm = hasLive ? rawCm : 0;
     const peakCm = currentCm;
     const riseRateCmPerMin = hasLive
       ? computeRiseRateCmPerMin(telemetryByNode[s.node.node_id] ?? [])
@@ -179,8 +189,14 @@ function DashboardPage() {
 
         if (cancelled) return;
 
-        const currentRiverM = buntun?.currentLevelM ?? 3.8;
-        const currentRainPct = rain?.maxNext3 ?? 0;
+        const currentRiverM =
+          typeof buntun?.currentLevelM === "number" && Number.isFinite(buntun.currentLevelM)
+            ? buntun.currentLevelM
+            : 3.8;
+        const currentRainPct =
+          typeof rain?.maxNext3 === "number" && Number.isFinite(rain.maxNext3)
+            ? rain.maxNext3
+            : 0;
         const currentNoah: NoahStatus = noahLive?.ok ? noahLive.status : "NORMAL";
         const currentSignal = pagasaLive?.ok ? pagasaLive.signal : 0;
 
@@ -208,13 +224,19 @@ function DashboardPage() {
                 localSensorDepthM: s.waterLevelCm / 100,
                 outlook1to2d: upstreamOutlook,
               },
-            });
-            return [s.node.node_id, res] as const;
+            }).catch(() => null);
+            return res ? ([s.node.node_id, res] as const) : null;
           }),
         );
+
         if (!cancelled) {
-          const nextSpatial = Object.fromEntries(entries);
-          setSpatialByNode(nextSpatial);
+          const validEntries = entries.filter(
+            (e): e is readonly [string, SpatialForecastResult] => e !== null,
+          );
+          const nextSpatial = Object.fromEntries(validEntries);
+          if (validEntries.length > 0) {
+            setSpatialByNode(nextSpatial);
+          }
 
           // Auto-propose a pending trigger observation on dry-to-wet water onset
           for (const s of calibratedStatuses) {
@@ -319,35 +341,38 @@ function DashboardPage() {
       if (targetBreakdown?.overrideReason) {
         return `Sensor override active (${targetBreakdown.overrideReason}) at ${selected.node.location_name}.`;
       }
-      const streetWaterCm = selected.waterLevelCm;
+      const streetWaterCm =
+        typeof selected.waterLevelCm === "number" && Number.isFinite(selected.waterLevelCm)
+          ? selected.waterLevelCm
+          : 0;
       const waterNote =
         streetWaterCm > 0
-          ? `Street sensor reads ${streetWaterCm.toFixed(1)} cm.`
+          ? `Street sensor reads ${fmtNum(streetWaterCm, 1)} cm.`
           : "Road surface is dry (0.0 cm).";
 
       if (
         !targetSpatial ||
-        targetSpatial.marginM === null ||
-        targetSpatial.trigger.triggerStageM === null
+        typeof targetSpatial.marginM !== "number" ||
+        typeof targetSpatial.trigger?.triggerStageM !== "number"
       ) {
         return `${selected.node.location_name} has no historical Buntun flood trigger recorded yet. ${waterNote}`;
       }
 
       const { marginM, trigger, buntunCurrentM: riverM } = targetSpatial;
       if (marginM >= 0) {
-        return `Buntun is ${riverM.toFixed(2)} m — still ${marginM.toFixed(2)} m below ${selected.node.location_name}'s ${trigger.triggerStageM.toFixed(2)} m trigger (${trigger.observationCount} obs). ${waterNote}`;
+        return `Buntun is ${fmtNum(riverM, 2)} m — still ${fmtNum(marginM, 2)} m below ${selected.node.location_name}'s ${fmtNum(trigger.triggerStageM, 2)} m trigger (${trigger.observationCount ?? 0} obs). ${waterNote}`;
       }
-      return `Buntun (${riverM.toFixed(2)} m) exceeded ${selected.node.location_name}'s ${trigger.triggerStageM.toFixed(2)} m flood trigger by ${Math.abs(marginM).toFixed(2)} m! ${waterNote}`;
+      return `Buntun (${fmtNum(riverM, 2)} m) exceeded ${selected.node.location_name}'s ${fmtNum(trigger.triggerStageM, 2)} m flood trigger by ${fmtNum(Math.abs(marginM), 2)} m! ${waterNote}`;
     }
 
     const riverNote =
-      typeof buntunCurrentM === "number"
-        ? `Cagayan River at Buntun Bridge is at ${buntunCurrentM.toFixed(2)} m.`
+      typeof buntunCurrentM === "number" && Number.isFinite(buntunCurrentM)
+        ? `Cagayan River at Buntun Bridge is at ${fmtNum(buntunCurrentM, 2)} m.`
         : "";
     if (buddyOverrideReason) {
       return `Sensor override active (${buddyOverrideReason}). Tap the affected node below for street details.`;
     }
-    const floodedCount = rankedStatuses.filter((s) => s.waterLevelCm > 0).length;
+    const floodedCount = rankedStatuses.filter((s) => (s.waterLevelCm ?? 0) > 0).length;
     if (floodedCount === 0) {
       return `Monitoring ${rankedStatuses.length} active street nodes in ${barangayScope}. ${riverNote} All monitored roads are dry.`;
     }
@@ -363,13 +388,13 @@ function DashboardPage() {
         detail={buddyDetail}
         threatScore={targetBreakdown?.total}
         overrideReason={buddyOverrideReason}
-        depthM={targetNode ? targetNode.waterLevelCm / 100 : 0}
+        depthM={targetNode ? (targetNode.waterLevelCm ?? 0) / 100 : 0}
         rainMaxPct={rainMaxPct}
         buntunCurrentM={buntunCurrentM}
         marginM={activeSpatial?.marginM ?? null}
-        triggerStageM={activeSpatial?.trigger.triggerStageM ?? null}
-        triggerConfidence={activeSpatial?.trigger.confidence}
-        observationCount={activeSpatial?.trigger.observationCount}
+        triggerStageM={activeSpatial?.trigger?.triggerStageM ?? null}
+        triggerConfidence={activeSpatial?.trigger?.confidence}
+        observationCount={activeSpatial?.trigger?.observationCount}
         hoursToTrigger={activeSpatial?.hoursToTrigger ?? null}
         activeNodeName={selected ? selected.node.location_name : null}
       />
@@ -385,11 +410,11 @@ function DashboardPage() {
             <span className="font-mono text-[10px] text-muted-foreground">Ground truth</span>
           </div>
           <div className="mt-1.5 font-mono text-xl font-bold tracking-tight">
-            {targetNode ? `${targetNode.waterLevelCm.toFixed(1)} cm` : "—"}
+            {targetNode ? `${fmtNum(targetNode.waterLevelCm, 1)} cm` : "—"}
           </div>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
             {targetNode
-              ? `${targetNode.node.location_name} (${targetNode.waterLevelCm > 0 ? "water detected" : "road dry"})`
+              ? `${targetNode.node.location_name} (${(targetNode.waterLevelCm ?? 0) > 0 ? "water detected" : "road dry"})`
               : "Waiting for street node telemetry"}
           </p>
         </div>
@@ -404,20 +429,20 @@ function DashboardPage() {
               Projected from recent readings
             </span>
           </div>
-          {displaySpatial?.projection6h.available &&
-          displaySpatial.projection6h.lowM !== null &&
-          displaySpatial.projection6h.highM !== null ? (
+          {displaySpatial?.projection6h?.available &&
+          typeof displaySpatial.projection6h.lowM === "number" &&
+          typeof displaySpatial.projection6h.highM === "number" ? (
             <>
               <div className="mt-1.5 font-mono text-xl font-bold tracking-tight">
-                {displaySpatial.projection6h.lowM.toFixed(2)} –{" "}
-                {displaySpatial.projection6h.highM.toFixed(2)} m
+                {fmtNum(displaySpatial.projection6h.lowM, 2)} –{" "}
+                {fmtNum(displaySpatial.projection6h.highM, 2)} m
               </div>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                Rate {displaySpatial.projection6h.riseRateMPerHr >= 0 ? "+" : ""}
-                {displaySpatial.projection6h.riseRateMPerHr.toFixed(2)} m/hr
+                Rate {(displaySpatial.projection6h.riseRateMPerHr ?? 0) >= 0 ? "+" : ""}
+                {fmtNum(displaySpatial.projection6h.riseRateMPerHr, 2)} m/hr
                 {displaySpatial.projection6h.rateAccelerating
                   ? " · Rate changing rapidly"
-                  : ` · ${displaySpatial.projection6h.sampleCount} fresh readings`}
+                  : ` · ${displaySpatial.projection6h.sampleCount ?? 0} fresh readings`}
               </p>
             </>
           ) : (
@@ -458,15 +483,15 @@ function DashboardPage() {
                           : "var(--color-risk-safe)",
                   }}
                 >
-                  {outlook1to2d.percent}%
+                  {outlook1to2d.percent ?? 0}%
                 </span>
                 <span className="text-xs font-semibold uppercase">
-                  {outlook1to2d.tier}
+                  {outlook1to2d.tier ?? "low"}
                 </span>
               </div>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                P(Buntun ≥ {outlook1to2d.floodStageThresholdM.toFixed(0)}m) · 48h upstream rain:{" "}
-                {outlook1to2d.rainTotalsMm.r48} mm
+                P(Buntun ≥ {fmtNum(outlook1to2d.floodStageThresholdM, 0, "10")}m) · 48h upstream rain:{" "}
+                {fmtNum(outlook1to2d.rainTotalsMm?.r48, 1, "0")} mm
               </p>
             </>
           ) : (
@@ -509,7 +534,7 @@ function DashboardPage() {
                 />
                 <span>{s.node.location_name}</span>
                 <span className="font-mono text-[11px] opacity-80">
-                  {s.waterLevelCm.toFixed(0)}cm
+                  {fmtNum(s.waterLevelCm, 0)}cm
                 </span>
               </button>
             );
@@ -621,11 +646,11 @@ function DashboardPage() {
               <div className="flex items-center justify-between rounded-lg bg-panel-elevated/60 px-2.5 py-1.5 font-mono text-xs">
                 <div>
                   <span className="text-muted-foreground">Now: </span>
-                  <span className="font-semibold">{s.waterLevelCm.toFixed(1)} cm</span>
+                  <span className="font-semibold">{fmtNum(s.waterLevelCm, 1)} cm</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground">+6h: </span>
-                  <span className="font-semibold">{s.peakForecastCm.toFixed(1)} cm</span>
+                  <span className="font-semibold">{fmtNum(s.peakForecastCm, 1)} cm</span>
                 </div>
               </div>
             </button>
@@ -655,8 +680,8 @@ function DashboardPage() {
                 >
                   <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{s.node.node_id}</td>
                   <td className="whitespace-nowrap px-4 py-2.5">{s.node.location_name}</td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{s.waterLevelCm.toFixed(1)}</td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{s.peakForecastCm.toFixed(1)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{fmtNum(s.waterLevelCm, 1)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono">{fmtNum(s.peakForecastCm, 1)}</td>
                   <td className="whitespace-nowrap px-4 py-2.5">
                     <RiskPill risk={s.risk} />
                   </td>
@@ -734,9 +759,8 @@ function RankedNodesPanel({
                     <div className="mt-0.5 pl-7 font-mono text-[10.5px] text-muted-foreground">
                       {s.node.node_id}
                       {" · "}
-                      {spatial &&
-                      spatial.marginM !== null &&
-                      spatial.trigger.triggerStageM !== null ? (
+                      {typeof spatial?.marginM === "number" &&
+                      typeof spatial?.trigger?.triggerStageM === "number" ? (
                         <span
                           className={
                             spatial.marginM <= 0
@@ -747,8 +771,8 @@ function RankedNodesPanel({
                           }
                         >
                           {spatial.marginM >= 0
-                            ? `${spatial.marginM.toFixed(2)}m below ${spatial.trigger.triggerStageM.toFixed(1)}m trigger (${spatial.trigger.observationCount} obs)`
-                            : `Exceeded ${spatial.trigger.triggerStageM.toFixed(1)}m trigger by ${Math.abs(spatial.marginM).toFixed(2)}m`}
+                            ? `${fmtNum(spatial.marginM, 2)}m below ${fmtNum(spatial.trigger.triggerStageM, 1)}m trigger (${spatial.trigger.observationCount ?? 0} obs)`
+                            : `Exceeded ${fmtNum(spatial.trigger.triggerStageM, 1)}m trigger by ${fmtNum(Math.abs(spatial.marginM), 2)}m`}
                         </span>
                       ) : (
                         <span>Unanchored · 0 obs</span>
@@ -761,10 +785,10 @@ function RankedNodesPanel({
                       className="font-mono text-sm font-bold"
                       style={{ color: riskColor[s.risk] }}
                     >
-                      {s.waterLevelCm.toFixed(1)} cm
+                      {fmtNum(s.waterLevelCm, 1)} cm
                     </div>
                     <div className="font-mono text-[10px] text-muted-foreground">
-                      +6h: {s.peakForecastCm.toFixed(1)} cm
+                      +6h: {fmtNum(s.peakForecastCm, 1)} cm
                     </div>
                   </div>
                 </div>

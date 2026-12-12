@@ -16,8 +16,8 @@ export interface TrainedFloodModelJson {
   warning?: string;
 }
 
-const pastOnlyModel = pastOnlyRaw as TrainedFloodModelJson;
-const withFwd24Model = withFwd24Raw as TrainedFloodModelJson;
+const pastOnlyModel = (pastOnlyRaw ?? {}) as Partial<TrainedFloodModelJson>;
+const withFwd24Model = (withFwd24Raw ?? {}) as Partial<TrainedFloodModelJson>;
 
 export interface TimedStageReading {
   stageM: number;
@@ -41,6 +41,7 @@ export interface ShortTermProjection6h {
 const MAX_READING_AGE_HOURS = 3.0;
 const MIN_SPAN_HOURS = 0.25; // At least 15 mins between readings to avoid noise spikes
 const MAX_LOOKBACK_HOURS = 12.0;
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 
 /**
  * Short-term 6-hour straight-line stage projection from recent Buntun readings.
@@ -50,12 +51,14 @@ export function projectBuntun6h(
   readings: TimedStageReading[],
   nowMs: number = Date.now(),
 ): ShortTermProjection6h {
-  const recent = readings
+  const recent = (Array.isArray(readings) ? readings : [])
     .filter(
       (r) =>
+        typeof r?.stageM === "number" &&
         Number.isFinite(r.stageM) &&
+        typeof r?.recordedAtMs === "number" &&
         Number.isFinite(r.recordedAtMs) &&
-        r.recordedAtMs <= nowMs &&
+        r.recordedAtMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
         (nowMs - r.recordedAtMs) / 3_600_000 <= MAX_LOOKBACK_HOURS,
     )
     .sort((a, b) => a.recordedAtMs - b.recordedAtMs);
@@ -73,7 +76,7 @@ export function projectBuntun6h(
 
   const latest = deduped[deduped.length - 1] ?? null;
   const latestAgeHours = latest
-    ? Number(((nowMs - latest.recordedAtMs) / 3_600_000).toFixed(2))
+    ? Number((Math.max(0, nowMs - latest.recordedAtMs) / 3_600_000).toFixed(2))
     : null;
 
   if (!latest || latestAgeHours === null || latestAgeHours > MAX_READING_AGE_HOURS) {
@@ -176,22 +179,32 @@ export interface FloodOutlook1to2Days {
   disclaimer: string;
 }
 
+function finiteOrZero(val: unknown): number {
+  return typeof val === "number" && Number.isFinite(val) ? val : 0;
+}
+
 function runLogisticModel(
-  model: TrainedFloodModelJson,
+  model: Partial<TrainedFloodModelJson>,
   rawMap: Record<string, number>,
 ): number {
-  let z = model.bias;
-  for (let i = 0; i < model.features.length; i++) {
-    const feat = model.features[i];
-    const x = Math.max(0, rawMap[feat] ?? 0);
+  const features = Array.isArray(model.features) ? model.features : [];
+  if (features.length === 0) return 0;
+
+  let z = finiteOrZero(model.bias);
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    const x = Math.max(0, finiteOrZero(rawMap[feat]));
     const transformed = Math.log1p(x);
-    const mu = model.mu[i] ?? 0;
-    const sd = model.sd[i] || 1;
-    const w = model.weights[i] ?? 0;
+    const mu = finiteOrZero(model.mu?.[i]);
+    const sdRaw = model.sd?.[i];
+    const sd = typeof sdRaw === "number" && Number.isFinite(sdRaw) && sdRaw !== 0 ? sdRaw : 1;
+    const w = finiteOrZero(model.weights?.[i]);
     z += w * ((transformed - mu) / sd);
   }
+
   const clamped = Math.max(-30, Math.min(30, z));
-  return 1 / (1 + Math.exp(-clamped));
+  const prob = 1 / (1 + Math.exp(-clamped));
+  return Number.isFinite(prob) ? prob : 0;
 }
 
 /**
@@ -202,16 +215,24 @@ export function predictFlood1to2Days(
   rain: UpstreamRainTotals,
 ): FloodOutlook1to2Days {
   const hasForecast =
-    typeof rain.fwd24 === "number" && Number.isFinite(rain.fwd24);
+    typeof rain?.fwd24 === "number" && Number.isFinite(rain.fwd24);
   const model = hasForecast ? withFwd24Model : pastOnlyModel;
   const featureSetUsed = hasForecast ? "with_fwd24" : "past_only";
 
+  const sanitizedRain: UpstreamRainTotals = {
+    r24: Math.max(0, finiteOrZero(rain?.r24)),
+    r48: Math.max(0, finiteOrZero(rain?.r48)),
+    r72: Math.max(0, finiteOrZero(rain?.r72)),
+    r168: Math.max(0, finiteOrZero(rain?.r168)),
+    fwd24: hasForecast ? Math.max(0, finiteOrZero(rain.fwd24)) : null,
+  };
+
   const p = runLogisticModel(model, {
-    r24: rain.r24,
-    r48: rain.r48,
-    r72: rain.r72,
-    r168: rain.r168,
-    fwd24: rain.fwd24 ?? 0,
+    r24: sanitizedRain.r24,
+    r48: sanitizedRain.r48,
+    r72: sanitizedRain.r72,
+    r168: sanitizedRain.r168,
+    fwd24: sanitizedRain.fwd24 ?? 0,
   });
 
   const percent = Math.round(p * 100);
@@ -224,14 +245,19 @@ export function predictFlood1to2Days(
         ? "Watch (Elevated 1–2d rain buildup)"
         : "Low (1–2d river flood unlikely)";
 
+  const thresholdM =
+    typeof model.flood_stage_m === "number" && Number.isFinite(model.flood_stage_m)
+      ? model.flood_stage_m
+      : 10.0;
+
   return {
     probability: Number(p.toFixed(3)),
     percent,
     tier,
     tierLabel,
     featureSetUsed,
-    floodStageThresholdM: model.flood_stage_m ?? 10.0,
-    rainTotalsMm: rain,
+    floodStageThresholdM: thresholdM,
+    rainTotalsMm: sanitizedRain,
     disclaimer: hasForecast
       ? "Uses past 7d basin rain + Open-Meteo 24h forecast (proof-of-concept model)."
       : "Uses past 7d observed upstream basin rain only (proof-of-concept model).",
