@@ -59,6 +59,15 @@ function fmtNum(val: unknown, digits = 2, fallback = "0.00"): string {
     : fallback;
 }
 
+function getPacketTimestamp(point: unknown): string | null {
+  if (!point || typeof point !== "object") return null;
+  const rec = point as Record<string, unknown>;
+  for (const key of ["timestamp", "recorded_at", "created_at"]) {
+    if (typeof rec[key] === "string" && rec[key]) return rec[key];
+  }
+  return null;
+}
+
 function ThreatPage() {
   const getPagasaSignalFn = useServerFn(getPagasaSignal);
   const getNoahStatusFn = useServerFn(getNoahStatus);
@@ -91,16 +100,17 @@ function ThreatPage() {
       ? peakNode.waterLevelCm
       : 0;
   const depthM = Number((peakCm / 100).toFixed(2));
+  const latestRecordedAt = getPacketTimestamp(peakNode?.latest);
 
   useEffect(() => {
-    if (!peakNode?.latest?.recorded_at) {
+    if (!peakNode || !latestRecordedAt) {
       setRiseRateCmPerMin(0);
       return;
     }
 
     const nodeId = peakNode.node.node_id;
     const currentDepthCm = peakCm;
-    const currentMs = Date.parse(peakNode.latest.recorded_at);
+    const currentMs = Date.parse(latestRecordedAt);
     if (Number.isNaN(currentMs)) return;
 
     const prev = prevPacketsRef.current[nodeId];
@@ -119,7 +129,7 @@ function ThreatPage() {
       }
       prevPacketsRef.current[nodeId] = { depthCm: currentDepthCm, recordedAtMs: currentMs };
     }
-  }, [peakNode?.node.node_id, peakCm, peakNode?.latest?.recorded_at]);
+  }, [peakNode, peakCm, latestRecordedAt]);
 
   const load = useCallback(() => {
     fetchOpenMeteoRain()
@@ -250,7 +260,7 @@ function ThreatPage() {
             overrideActive={Boolean(breakdown.overrideReason)}
             nodeId={peakNode?.node.node_id ?? null}
             locationName={peakNode?.node.location_name ?? null}
-            recordedAt={peakNode?.latest?.recorded_at ?? null}
+            recordedAt={latestRecordedAt}
             batteryVoltage={peakNode?.latest?.battery_voltage ?? null}
           />
         </div>
@@ -632,7 +642,7 @@ function PagasaCard({
   score: number;
   live: PagasaLiveResult | null;
 }) {
-  const signal = state.data ?? 0;
+  const signal = typeof state.data === "number" && Number.isFinite(state.data) ? state.data : 0;
   const level = (["safe", "watch", "warn", "danger", "critical"] as const)[Math.min(signal, 4)];
   const color = riskColor[level];
   const liveOk = live?.ok ?? false;
