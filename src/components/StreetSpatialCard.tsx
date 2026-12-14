@@ -27,7 +27,12 @@ interface Props {
 }
 
 function numOrNull(val: unknown): number | null {
-  return typeof val === "number" && Number.isFinite(val) ? val : null;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function numOr(val: unknown, fallback: number): number {
@@ -208,16 +213,15 @@ export function StreetSpatialCard({
         data: {
           nodeId: activeNode.node_id,
           nodeName: activeNode.location_name,
-          nodeLat: activeNode.latitude,
-          nodeLon: activeNode.longitude,
-          buntunCurrentM: buntun?.currentLevelM ?? 3.8,
-          buntunObservedAt: buntun?.observedAt,
-          upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
-          upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
-          localRainMax3Pct,
+          nodeLat: numOr(activeNode.latitude, 17.6322),
+          nodeLon: numOr(activeNode.longitude, 121.7165),
+          buntunCurrentM: numOr(buntun?.currentLevelM, 3.8),
+          upstreamBasinRainMm6h: numOr(buntun?.upstreamBasinRainMm6h, 0),
+          upstreamBasinRainMaxPct: numOr(buntun?.upstreamBasinRainMaxPct, 0),
+          localRainMax3Pct: numOr(localRainMax3Pct, 0),
           noahStatus,
-          pagasaSignal,
-          localSensorDepthM: sensorDepthM,
+          pagasaSignal: numOr(pagasaSignal, 0),
+          localSensorDepthM: numOr(sensorDepthM, 0),
         },
       });
       setResult(res);

@@ -17,24 +17,29 @@ interface Props {
   onSelect: (nodeId: string) => void;
 }
 
-function isValidCoord(lat: unknown, lng: unknown): lat is number {
-  return (
-    typeof lat === "number" &&
-    Number.isFinite(lat) &&
-    typeof lng === "number" &&
-    Number.isFinite(lng)
-  );
+function toFiniteCoord(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function fmtCm(val: unknown): string {
-  return typeof val === "number" && Number.isFinite(val) ? val.toFixed(1) : "0.0";
+  const num = toFiniteCoord(val);
+  return num !== null ? num.toFixed(1) : "0.0";
 }
 
 function MapAnimationCleanup() {
   const map = useMap();
   useEffect(() => {
     return () => {
-      map.stop();
+      try {
+        map.stop();
+      } catch {
+        // Ignore if map container was already torn down
+      }
     };
   }, [map]);
   return null;
@@ -42,11 +47,16 @@ function MapAnimationCleanup() {
 
 function FitBounds({ statuses }: { statuses: NodeStatus[] }) {
   const map = useMap();
-  const valid = statuses.filter((s) =>
-    isValidCoord(s.node.latitude, s.node.longitude),
-  );
+  const valid = statuses
+    .map((s) => ({
+      lat: toFiniteCoord(s.node.latitude),
+      lng: toFiniteCoord(s.node.longitude),
+      id: s.node.node_id,
+    }))
+    .filter((p): p is { lat: number; lng: number; id: string } => p.lat !== null && p.lng !== null);
+
   const signature = valid
-    .map((s) => `${s.node.node_id}:${s.node.latitude},${s.node.longitude}`)
+    .map((p) => `${p.id}:${p.lat},${p.lng}`)
     .sort()
     .join("|");
   const lastSignature = useRef<string | null>(null);
@@ -56,8 +66,8 @@ function FitBounds({ statuses }: { statuses: NodeStatus[] }) {
     if (lastSignature.current === signature) return;
     lastSignature.current = signature;
 
-    const lats = valid.map((s) => s.node.latitude);
-    const lngs = valid.map((s) => s.node.longitude);
+    const lats = valid.map((p) => p.lat);
+    const lngs = valid.map((p) => p.lng);
 
     map.stop();
     map.fitBounds(
@@ -86,11 +96,11 @@ function PanToSelected({
   const target = selectedId
     ? statuses.find((s) => s.node.node_id === selectedId)
     : undefined;
-  const targetLat = target?.node.latitude;
-  const targetLng = target?.node.longitude;
+  const targetLat = toFiniteCoord(target?.node.latitude);
+  const targetLng = toFiniteCoord(target?.node.longitude);
 
   useEffect(() => {
-    if (!selectedId || !isValidCoord(targetLat, targetLng)) {
+    if (!selectedId || targetLat === null || targetLng === null) {
       lastPannedRef.current = null;
       return;
     }
@@ -99,27 +109,31 @@ function PanToSelected({
     if (lastPannedRef.current === panKey) return;
     lastPannedRef.current = panKey;
 
+    const currentZoom = Number.isFinite(map.getZoom()) ? map.getZoom() : 14;
     map.stop();
-    map.flyTo([targetLat, targetLng], Math.max(map.getZoom(), 15), {
-      duration: 0.45,
+    map.setView([targetLat, targetLng], Math.max(currentZoom, 15), {
+      animate: false,
     });
-
-    return () => {
-      map.stop();
-    };
   }, [selectedId, targetLat, targetLng, map]);
 
   return null;
 }
 
 export function FloodMap({ statuses, selectedId, onSelect }: Props) {
-  const validStatuses = statuses.filter((s) =>
-    isValidCoord(s.node.latitude, s.node.longitude),
-  );
+  const validStatuses = statuses
+    .map((s) => {
+      const lat = toFiniteCoord(s.node.latitude);
+      const lng = toFiniteCoord(s.node.longitude);
+      return lat !== null && lng !== null ? { status: s, lat, lng } : null;
+    })
+    .filter(
+      (item): item is { status: NodeStatus; lat: number; lng: number } =>
+        item !== null,
+    );
 
   const center: [number, number] =
     validStatuses.length > 0
-      ? [validStatuses[0].node.latitude, validStatuses[0].node.longitude]
+      ? [validStatuses[0].lat, validStatuses[0].lng]
       : [17.6525, 121.7206];
 
   return (
@@ -127,6 +141,9 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
       center={center}
       zoom={14}
       zoomAnimation={false}
+      fadeAnimation={false}
+      markerZoomAnimation={false}
+      inertia={false}
       className="h-full w-full rounded-lg"
       zoomControl={true}
       attributionControl={true}
@@ -136,18 +153,18 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
         attribution="&copy; OpenStreetMap"
       />
       <MapAnimationCleanup />
-      <FitBounds statuses={validStatuses} />
-      <PanToSelected statuses={validStatuses} selectedId={selectedId} />
+      <FitBounds statuses={statuses} />
+      <PanToSelected statuses={statuses} selectedId={selectedId} />
 
       {/* 1. Background forecast radius rings — non-interactive so they never block pin taps */}
       <Pane name="forecast-rings" style={{ zIndex: 410, pointerEvents: "none" }}>
-        {validStatuses.map((s) => {
+        {validStatuses.map(({ status: s, lat, lng }) => {
           const forecastColor = riskColor[s.forecastRisk] ?? riskColor.safe;
           const forecastRadius = riskRadiusM[s.forecastRisk] ?? 80;
           return (
             <Circle
               key={`ring-${s.node.node_id}`}
-              center={[s.node.latitude, s.node.longitude]}
+              center={[lat, lng]}
               radius={forecastRadius}
               interactive={false}
               pathOptions={{
@@ -164,14 +181,14 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
 
       {/* 2. Foreground node pins — always rendered above all radius rings */}
       <Pane name="node-pins" style={{ zIndex: 620 }}>
-        {validStatuses.map((s) => {
+        {validStatuses.map(({ status: s, lat, lng }) => {
           const nowColor = riskColor[s.risk] ?? riskColor.safe;
           const isSelected = s.node.node_id === selectedId;
           return (
             <Fragment key={`pin-${s.node.node_id}`}>
               {/* Wide invisible tap target (22px radius) for effortless mobile thumb clicks */}
               <CircleMarker
-                center={[s.node.latitude, s.node.longitude]}
+                center={[lat, lng]}
                 radius={22}
                 pathOptions={{
                   stroke: false,
@@ -183,7 +200,7 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
 
               {/* Visible status dot */}
               <CircleMarker
-                center={[s.node.latitude, s.node.longitude]}
+                center={[lat, lng]}
                 radius={isSelected ? 11 : 8}
                 pathOptions={{
                   color: "oklch(0.98 0 0)",
