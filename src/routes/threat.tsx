@@ -7,7 +7,10 @@ import { StreetSpatialCard } from "@/components/StreetSpatialCard";
 import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { api, hasRealTelemetry } from "@/lib/api";
 import { getBuntunStatus, type BuntunLiveResult } from "@/lib/buntun.functions";
-import { getNoahStatus, type NoahLiveResult } from "@/lib/noah.functions";
+import {
+  getPagasaFloodAdvisory,
+  type PagasaAdvisoryResult,
+} from "@/lib/pagasaAdvisory.functions";
 import { getPagasaSignal, type PagasaLiveResult } from "@/lib/pagasa.functions";
 import { riskColor } from "@/lib/risk";
 import {
@@ -29,13 +32,13 @@ export const Route = createFileRoute("/threat")({
       {
         name: "description",
         content:
-          "Live weighted flood threat index for Tuguegarao City: Open-Meteo rainfall, Project NOAH regional status, PAGASA typhoon signals, and local ESP32 water-level ground truth.",
+          "Live weighted flood threat index for Tuguegarao City: Open-Meteo rainfall, PAGASA General Flood Advisories, PAGASA typhoon signals, and local ESP32 water-level ground truth.",
       },
       { property: "og:title", content: "HydroCast — Flood Threat Index" },
       {
         property: "og:description",
         content:
-          "Live weighted flood threat index for Tuguegarao City, combining Open-Meteo, Project NOAH, PAGASA and local ESP32 sensor data.",
+          "Live weighted flood threat index for Tuguegarao City, combining Open-Meteo, PAGASA Flood Advisories, PAGASA Typhoon Signals, and local ESP32 sensor data.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -70,15 +73,15 @@ function getPacketTimestamp(point: unknown): string | null {
 
 function ThreatPage() {
   const getPagasaSignalFn = useServerFn(getPagasaSignal);
-  const getNoahStatusFn = useServerFn(getNoahStatus);
+  const getPagasaAdvisoryFn = useServerFn(getPagasaFloodAdvisory);
   const getBuntunStatusFn = useServerFn(getBuntunStatus);
 
   const nodesQuery = useQuery({ queryKey: ["nodes"], queryFn: api.listNodes });
   const { statuses } = useNodeStatuses();
 
   const [rain, setRain] = useState<Source<RainReading>>(idle);
-  const [noah, setNoah] = useState<Source<NoahStatus>>(idle);
-  const [noahLive, setNoahLive] = useState<NoahLiveResult | null>(null);
+  const [advisory, setAdvisory] = useState<Source<NoahStatus>>(idle);
+  const [advisoryLive, setAdvisoryLive] = useState<PagasaAdvisoryResult | null>(null);
   const [signal, setSignal] = useState<Source<number>>(idle);
   const [pagasaLive, setPagasaLive] = useState<PagasaLiveResult | null>(null);
   const [buntunLive, setBuntunLive] = useState<BuntunLiveResult | null>(null);
@@ -142,22 +145,26 @@ function ThreatPage() {
       .then((live: BuntunLiveResult) => setBuntunLive(live))
       .catch(() => null);
 
-    getNoahStatusFn()
-      .then((live: NoahLiveResult) => {
-        setNoahLive(live);
+    getPagasaAdvisoryFn()
+      .then((live: PagasaAdvisoryResult) => {
+        setAdvisoryLive(live);
         if (live.ok) {
-          setNoah({ data: live.status, error: null, loading: false });
+          setAdvisory({ data: live.status, error: null, loading: false });
           return null;
         }
         return fetchNoahStatus().then((mock) =>
-          setNoah({ data: mock, error: null, loading: false }),
+          setAdvisory({ data: mock, error: null, loading: false }),
         );
       })
       .catch(() =>
         fetchNoahStatus()
-          .then((mock) => setNoah({ data: mock, error: null, loading: false }))
+          .then((mock) => setAdvisory({ data: mock, error: null, loading: false }))
           .catch((e: unknown) =>
-            setNoah((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })),
+            setAdvisory((s) => ({
+              ...s,
+              loading: false,
+              error: e instanceof Error ? e.message : String(e),
+            })),
           ),
       );
 
@@ -181,7 +188,7 @@ function ThreatPage() {
       );
 
     setSyncedAt(new Date());
-  }, [getPagasaSignalFn, getNoahStatusFn, getBuntunStatusFn]);
+  }, [getPagasaSignalFn, getPagasaAdvisoryFn, getBuntunStatusFn]);
 
   useEffect(() => {
     load();
@@ -191,7 +198,7 @@ function ThreatPage() {
 
   const breakdown = computeThreatIndex({
     rainMaxPct: rain.data?.maxNext3 ?? 0,
-    noah: noah.data ?? "NORMAL",
+    noah: advisory.data ?? "NORMAL",
     pagasaSignal: signal.data ?? 0,
     depthM,
     riseRateCmPerMin,
@@ -211,7 +218,7 @@ function ThreatPage() {
               Flood Risk &amp; Threat Index — Tuguegarao City
             </h1>
             <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground sm:text-[10px] sm:tracking-[0.18em]">
-              Elevation · Rain 30% · NOAH 15% · PAGASA 15% · Sensor 40% (Override ≥ 30 cm)
+              Elevation · Rain 30% · Flood Adv. 15% · Typhoon Signal 15% · Sensor 40% (Override ≥ 30 cm)
             </p>
           </div>
           <div className="flex items-center justify-between gap-3 sm:justify-end">
@@ -239,7 +246,7 @@ function ThreatPage() {
           nodes={nodesQuery.data ?? []}
           buntun={buntunLive}
           localRainMax3Pct={rain.data?.maxNext3 ?? 0}
-          noahStatus={noah.data ?? "NORMAL"}
+          noahStatus={advisory.data ?? "NORMAL"}
           pagasaSignal={signal.data ?? 0}
           sensorDepthM={depthM}
         />
@@ -265,9 +272,9 @@ function ThreatPage() {
           />
         </div>
 
-        {/* 3. SUPPORTING: External Feeds (NOAH, PAGASA, Open-Meteo) */}
+        {/* 3. SUPPORTING: External Feeds (PAGASA Flood Advisory, PAGASA Typhoon Signal, Open-Meteo) */}
         <div className="grid grid-cols-1 gap-3.5 sm:gap-4 md:grid-cols-3">
-          <NoahCard state={noah} score={breakdown.noah} live={noahLive} />
+          <PagasaAdvisoryCard state={advisory} score={breakdown.noah} live={advisoryLive} />
           <PagasaCard state={signal} score={breakdown.pagasa} live={pagasaLive} />
           <RainCard state={rain} score={breakdown.rain} />
         </div>
@@ -575,32 +582,49 @@ function ErrorNote({ error }: { error: string }) {
   return <p className="mt-4 text-xs text-risk-critical">Feed unavailable: {error}</p>;
 }
 
-const NOAH_COLOR: Record<NoahStatus, string> = {
+const ADVISORY_COLOR: Record<NoahStatus, string> = {
   NORMAL: "var(--color-risk-safe)",
   WARNING: "var(--color-risk-watch)",
   CRITICAL: "var(--color-risk-critical)",
 };
 
-function NoahCard({
+function formatAdvisoryNote(live: PagasaAdvisoryResult | null): string {
+  if (!live?.ok) return "Baseline normal — no active advisory";
+
+  const raw = live as unknown as Record<string, unknown>;
+  if (typeof raw.basinNote === "string" && raw.basinNote.trim().length > 0) {
+    return typeof raw.bulletinTitle === "string" && raw.bulletinTitle.trim().length > 0
+      ? `${raw.bulletinTitle} · ${raw.basinNote}`
+      : raw.basinNote;
+  }
+
+  if (Array.isArray(raw.advisories)) {
+    const list = raw.advisories as Array<{ subtype?: string | null }>;
+    if (list.length > 0) {
+      return `${list.length} active flood advisor${list.length === 1 ? "y" : "ies"} · ${list[0]?.subtype ?? "General Flood Advisory"}`;
+    }
+  }
+
+  return "No active flood advisory for Cagayan / Region II";
+}
+
+function PagasaAdvisoryCard({
   state,
   score,
   live,
 }: {
   state: Source<NoahStatus>;
   score: number;
-  live: NoahLiveResult | null;
+  live: PagasaAdvisoryResult | null;
 }) {
   const liveOk = live?.ok ?? false;
-  const note = liveOk
-    ? live!.advisories.length > 0
-      ? `${live!.advisories.length} active flood advisor${live!.advisories.length === 1 ? "y" : "ies"} · ${live!.advisories[0].subtype ?? "General Flood Advisory"}`
-      : "No active flood advisory for Cagayan / Region II"
-    : "Baseline normal — no active advisory";
+  const note = formatAdvisoryNote(live);
+
   return (
     <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
       <div>
         <CardHeader
-          title="Project NOAH"
+          title="PAGASA Flood Advisory"
           badge={liveOk ? "Live advisory" : "Regional status"}
           weight="15%"
         />
@@ -613,11 +637,11 @@ function NoahCard({
             <div className="mt-3.5 flex items-center gap-2.5 sm:mt-4">
               <span
                 className="h-3 w-3 rounded-full"
-                style={{ background: NOAH_COLOR[state.data!] }}
+                style={{ background: ADVISORY_COLOR[state.data!] }}
               />
               <span
                 className="font-display text-xl font-semibold tracking-tight sm:text-2xl"
-                style={{ color: NOAH_COLOR[state.data!] }}
+                style={{ color: ADVISORY_COLOR[state.data!] }}
               >
                 {state.data}
               </span>
@@ -653,7 +677,7 @@ function PagasaCard({
     <div className="panel bouncy flex flex-col justify-between p-4 sm:p-5">
       <div>
         <CardHeader
-          title="PAGASA"
+          title="PAGASA Typhoon Signal"
           badge={liveOk ? "Live bulletin" : "Typhoon signal"}
           weight="15%"
         />
@@ -754,7 +778,7 @@ function ScoreFooter({ score, max, note }: { score: number; max: number; note: s
 function BreakdownPanel({ breakdown }: { breakdown: ThreatBreakdown }) {
   const rows = [
     { label: "Open-Meteo rain probability", weight: 30, score: breakdown.rain },
-    { label: "Project NOAH regional status", weight: 15, score: breakdown.noah },
+    { label: "PAGASA flood advisory", weight: 15, score: breakdown.noah },
     { label: "PAGASA typhoon signal", weight: 15, score: breakdown.pagasa },
     { label: "ESP32 water depth", weight: 40, score: breakdown.hardware },
   ];

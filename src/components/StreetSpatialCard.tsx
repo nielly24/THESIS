@@ -193,7 +193,6 @@ export function StreetSpatialCard({
   const [loading, setLoading] = useState(false);
   const [showTechDetails, setShowTechDetails] = useState(false);
 
-  // Sync selectedNodeId once live nodes finish loading from Supabase
   useEffect(() => {
     if (
       availableNodes.length > 0 &&
@@ -320,6 +319,7 @@ export function StreetSpatialCard({
           <BuntunVisualSection
             view={view}
             buntun={buntun}
+            noahStatus={noahStatus}
             availableNodes={availableNodes}
             selectedNodeId={activeNode.node_id}
             onSelectNode={setSelectedNodeId}
@@ -446,6 +446,7 @@ export function StreetSpatialCard({
 function BuntunVisualSection({
   view,
   buntun,
+  noahStatus,
   availableNodes,
   selectedNodeId,
   onSelectNode,
@@ -454,68 +455,89 @@ function BuntunVisualSection({
 }: {
   view: NormalizedSpatialView;
   buntun: BuntunLiveResult | null;
+  noahStatus: NoahStatus;
   availableNodes: Node[];
   selectedNodeId: string;
   onSelectNode: (id: string) => void;
   locationName: string;
   showTechDetails: boolean;
 }) {
-  const alertM = BUNTUN_STATION.alertM;       // 11.0m
-  const alarmM = BUNTUN_STATION.alarmM;       // 12.0m
-  const criticalM = BUNTUN_STATION.criticalM; // 13.0m
+  const alertM = BUNTUN_STATION.alertM;       // 8.2m
+  const alarmM = BUNTUN_STATION.alarmM;       // 9.5m
+  const criticalM = BUNTUN_STATION.criticalM; // 11.0m
   const gaugeMaxM = 14.0;
 
   const { currentM, projectedM, netRiverChangeM } = view;
-  const refTriggerM = view.triggerStageM ?? 10.0;
+  const refTriggerM = view.triggerStageM ?? alertM;
   const clearanceM =
     view.marginM !== null ? view.marginM : Number((refTriggerM - projectedM).toFixed(2));
   const isClear = clearanceM > 0;
+
+  const isPagasaLive = buntun?.source === "PAGASA-CRBFFWC";
+  const hasPagasaAdvisory = noahStatus !== "NORMAL";
 
   const stageStatus =
     currentM >= criticalM
       ? {
           label: "CRITICAL",
           color: "var(--color-risk-critical)",
-          desc: "River has exceeded Critical level. Immediate flood danger.",
+          desc: "River has exceeded Critical level (11.0 m). Immediate flood danger.",
         }
       : currentM >= alarmM
         ? {
             label: "ALARM",
             color: "var(--color-risk-danger)",
-            desc: "River has exceeded Alarm level. Prepare for evacuation.",
+            desc: "River has exceeded Alarm level (9.5 m). Prepare for evacuation.",
           }
         : currentM >= alertM
           ? {
               label: "ALERT",
               color: "var(--color-risk-watch)",
-              desc: "River has reached Alert level. Monitor river updates closely.",
+              desc: "River has reached Alert level (8.2 m). Monitor river updates closely.",
             }
-          : {
-              label: "NORMAL",
-              color: "var(--color-risk-safe)",
-              desc: `River is ${fmt(alertM - currentM, 2)} m below the Alert level. ${
-                projectedM < alertM
-                  ? "No flood risk expected in the next 6 hours."
-                  : "Projected to approach Alert level within 6 hours."
-              }`,
-            };
+          : hasPagasaAdvisory
+            ? {
+                label: "ADVISORY ACTIVE",
+                color: "var(--color-risk-watch)",
+                desc: `PAGASA Flood Advisory active (${noahStatus}). River is ${fmt(alertM - currentM, 2)} m below the ${fmt(alertM, 1)} m Alert mark.`,
+              }
+            : {
+                label: "NORMAL",
+                color: "var(--color-risk-safe)",
+                desc: `River is ${fmt(alertM - currentM, 2)} m below the ${fmt(alertM, 1)} m Alert level. ${
+                  projectedM < alertM
+                    ? "No flood risk expected in the next 6 hours."
+                    : "Projected to approach Alert level within 6 hours."
+                }`,
+              };
 
   const source = buntun?.source ?? "BASEFLOW-FALLBACK";
-  const sourceBadge =
-    source === "PAGASA-CRBFFWC"
-      ? "Live · PAGASA Station 11"
-      : source === "OPEN-METEO-GLOFAS"
-        ? "Live · River Flow Model"
-        : "Live · Normal Baseline";
+  const sourceBadge = isPagasaLive
+    ? "Live · PAGASA Flood Bulletin (Station 11)"
+    : source === "OPEN-METEO-GLOFAS"
+      ? "Model · Open-Meteo River Flow"
+      : "Baseline · Normal Baseflow";
 
   const gaugeY = (m: number) =>
     168 - (Math.min(Math.max(m, 0), gaugeMaxM) / gaugeMaxM) * 152;
   const currentGaugeY = gaugeY(currentM);
+  const pointerY = Math.min(Math.max(currentGaugeY - 11, 8), 152);
+
+  // Dynamic vertical midpoints for right-side gauge labels
+  const critLabelY = (gaugeY(gaugeMaxM) + gaugeY(criticalM)) / 2 + 4;
+  const alarmLabelY = (gaugeY(criticalM) + gaugeY(alarmM)) / 2 + 4;
+  const alertLabelY = (gaugeY(alarmM) + gaugeY(alertM)) / 2 + 4;
+  const normalLabelY = (gaugeY(alertM) + 168) / 2 + 4;
 
   const chartY = (m: number) =>
     148 - (Math.min(Math.max(m, 0), gaugeMaxM) / gaugeMaxM) * 134;
   const nowX = 240;
   const endX = 325;
+
+  const chartCritLabelY = (chartY(gaugeMaxM) + chartY(criticalM)) / 2 + 4;
+  const chartAlarmLabelY = (chartY(criticalM) + chartY(alarmM)) / 2 + 4;
+  const chartAlertLabelY = (chartY(alarmM) + chartY(alertM)) / 2 + 4;
+  const chartNormalLabelY = (chartY(alertM) + 148) / 2 + 4;
 
   const historySamples = [
     Math.max(0, currentM - 0.14),
@@ -549,10 +571,21 @@ function BuntunVisualSection({
             ? "Cagayan River · Buntun Bridge (PAGASA Station 11)"
             : "Cagayan River · Buntun Bridge"}
         </span>
-        <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-          <span className="inline-block h-2 w-2 rounded-full bg-risk-safe" />
-          {sourceBadge}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {hasPagasaAdvisory && (
+            <span className="rounded-full border border-risk-watch/50 bg-risk-watch/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-risk-watch">
+              PAGASA Advisory: {noahStatus}
+            </span>
+          )}
+          <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                isPagasaLive ? "animate-pulse bg-risk-safe" : "bg-risk-safe/70"
+              }`}
+            />
+            {sourceBadge}
+          </span>
+        </div>
       </div>
 
       {/* Top Green/Alert Banner */}
@@ -594,7 +627,9 @@ function BuntunVisualSection({
             <div className="font-mono text-base font-bold text-foreground sm:text-lg">
               {fmt(currentM, 2)} m
             </div>
-            <div className="text-[10px] text-muted-foreground">Current height</div>
+            <div className="text-[10px] text-muted-foreground">
+              {isPagasaLive ? "Live PAGASA height" : "Current height"}
+            </div>
           </div>
           <div>
             <div className="font-mono text-base font-bold text-foreground sm:text-lg">
@@ -619,17 +654,29 @@ function BuntunVisualSection({
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[270px_1.15fr_1fr]">
         {/* Card 1: Water level now */}
         <div className="panel-elevated flex flex-col justify-between p-3.5 sm:p-4">
-          <div className="text-xs font-bold text-foreground">Water level now</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-bold text-foreground">Water level now</div>
+            <span
+              className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider ${
+                isPagasaLive
+                  ? "border-risk-safe/50 bg-risk-safe/15 text-risk-safe"
+                  : "border-border bg-panel text-muted-foreground"
+              }`}
+            >
+              {isPagasaLive ? "PAGASA Live" : "Baseline"}
+            </span>
+          </div>
 
           <svg viewBox="0 0 250 186" className="my-1.5 w-full overflow-visible" aria-label={`River level ${fmt(currentM, 2)} meters`}>
             <text x="24" y="20" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">14</text>
-            <text x="24" y={gaugeY(alertM) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">11</text>
+            <text x="24" y={gaugeY(criticalM) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">{fmt(criticalM, 0)}</text>
+            <text x="24" y={gaugeY(alertM) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">{fmt(alertM, 1)}</text>
             <text x="24" y="170" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">0</text>
 
-            <rect x="32" y={gaugeY(14)} width="32" height={gaugeY(criticalM) - gaugeY(14)} rx="3" fill="var(--color-risk-critical)" />
-            <rect x="32" y={gaugeY(criticalM)} width="32" height={gaugeY(alarmM) - gaugeY(criticalM)} fill="var(--color-risk-danger)" />
-            <rect x="32" y={gaugeY(alarmM)} width="32" height={gaugeY(alertM) - gaugeY(alarmM)} fill="var(--color-risk-watch)" />
-            <rect x="32" y={gaugeY(alertM)} width="32" height={168 - gaugeY(alertM)} rx="3" fill="var(--color-risk-safe)" fillOpacity="0.28" />
+            <rect x="32" y={gaugeY(14)} width="32" height={Math.max(2, gaugeY(criticalM) - gaugeY(14))} rx="3" fill="var(--color-risk-critical)" />
+            <rect x="32" y={gaugeY(criticalM)} width="32" height={Math.max(2, gaugeY(alarmM) - gaugeY(criticalM))} fill="var(--color-risk-danger)" />
+            <rect x="32" y={gaugeY(alarmM)} width="32" height={Math.max(2, gaugeY(alertM) - gaugeY(alarmM))} fill="var(--color-risk-watch)" />
+            <rect x="32" y={gaugeY(alertM)} width="32" height={Math.max(2, 168 - gaugeY(alertM))} rx="3" fill="var(--color-risk-safe)" fillOpacity="0.28" />
 
             <rect
               x="32"
@@ -640,12 +687,20 @@ function BuntunVisualSection({
               fill="#38bdf8"
             />
 
-            <text x="74" y={gaugeY(13.5) + 4} fill="var(--color-risk-critical)" className="text-[10px] font-extrabold">CRITICAL 13 m</text>
-            <text x="74" y={gaugeY(12.5) + 4} fill="var(--color-risk-danger)" className="text-[10px] font-extrabold">ALARM 12 m</text>
-            <text x="74" y={gaugeY(11.4) + 4} fill="var(--color-risk-watch)" className="text-[10px] font-extrabold">ALERT 11 m</text>
-            <text x="74" y={gaugeY(7.6)} fill="var(--color-risk-safe)" className="text-[10px] font-extrabold">NORMAL</text>
+            <text x="74" y={critLabelY} fill="var(--color-risk-critical)" className="text-[10px] font-extrabold">
+              CRITICAL {fmt(criticalM, 0)} m
+            </text>
+            <text x="74" y={alarmLabelY} fill="var(--color-risk-danger)" className="text-[10px] font-extrabold">
+              ALARM {fmt(alarmM, 1)} m
+            </text>
+            <text x="74" y={alertLabelY} fill="var(--color-risk-watch)" className="text-[10px] font-extrabold">
+              ALERT {fmt(alertM, 1)} m
+            </text>
+            <text x="74" y={normalLabelY} fill="var(--color-risk-safe)" className="text-[10px] font-extrabold">
+              NORMAL
+            </text>
 
-            <g transform={`translate(72, ${currentGaugeY - 11})`}>
+            <g transform={`translate(72, ${pointerY})`}>
               <polygon points="0,11 9,0 70,0 70,22 9,22" fill="var(--color-foreground)" />
               <text x="39" y="15" textAnchor="middle" fill="var(--color-background)" className="text-[11px] font-extrabold">
                 {fmt(currentM, 2)} m
@@ -655,8 +710,12 @@ function BuntunVisualSection({
 
           <p className="text-[11px] text-muted-foreground">
             {currentM < alertM
-              ? `${fmt(alertM - currentM, 2)} m to go before the Alert level.`
-              : "Alert threshold reached."}
+              ? `${fmt(alertM - currentM, 2)} m to go before the ${fmt(alertM, 1)} m Alert level.`
+              : currentM < alarmM
+                ? `Alert reached · ${fmt(alarmM - currentM, 2)} m below Alarm.`
+                : currentM < criticalM
+                  ? `Alarm reached · ${fmt(criticalM - currentM, 2)} m below Critical.`
+                  : "Critical river stage reached."}
           </p>
         </div>
 
@@ -665,19 +724,27 @@ function BuntunVisualSection({
           <div className="text-xs font-bold text-foreground">Trend and 6-hour forecast</div>
 
           <svg viewBox="0 0 420 182" className="my-1.5 w-full overflow-visible" aria-label="24-hour trend and 6-hour river forecast">
-            <rect x="34" y={chartY(14)} width={endX - 34} height={chartY(criticalM) - chartY(14)} fill="var(--color-risk-critical)" fillOpacity="0.24" />
-            <rect x="34" y={chartY(criticalM)} width={endX - 34} height={chartY(alarmM) - chartY(criticalM)} fill="var(--color-risk-danger)" fillOpacity="0.22" />
-            <rect x="34" y={chartY(alarmM)} width={endX - 34} height={chartY(alertM) - chartY(alarmM)} fill="var(--color-risk-watch)" fillOpacity="0.22" />
-            <rect x="34" y={chartY(alertM)} width={endX - 34} height={148 - chartY(alertM)} fill="var(--color-risk-safe)" fillOpacity="0.16" />
+            <rect x="34" y={chartY(14)} width={endX - 34} height={Math.max(2, chartY(criticalM) - chartY(14))} fill="var(--color-risk-critical)" fillOpacity="0.24" />
+            <rect x="34" y={chartY(criticalM)} width={endX - 34} height={Math.max(2, chartY(alarmM) - chartY(criticalM))} fill="var(--color-risk-danger)" fillOpacity="0.22" />
+            <rect x="34" y={chartY(alarmM)} width={endX - 34} height={Math.max(2, chartY(alertM) - chartY(alarmM))} fill="var(--color-risk-watch)" fillOpacity="0.22" />
+            <rect x="34" y={chartY(alertM)} width={endX - 34} height={Math.max(2, 148 - chartY(alertM))} fill="var(--color-risk-safe)" fillOpacity="0.16" />
 
             <text x="26" y={chartY(8) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">8</text>
             <text x="26" y={chartY(4) + 4} textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">4</text>
             <text x="26" y="151" textAnchor="end" className="fill-muted-foreground text-[10px] font-bold">0</text>
 
-            <text x={endX + 8} y={chartY(13.5) + 4} fill="var(--color-risk-critical)" className="text-[10px] font-bold">Critical 13 m</text>
-            <text x={endX + 8} y={chartY(12.5) + 4} fill="var(--color-risk-danger)" className="text-[10px] font-bold">Alarm 12 m</text>
-            <text x={endX + 8} y={chartY(11.4) + 4} fill="var(--color-risk-watch)" className="text-[10px] font-bold">Alert 11 m</text>
-            <text x={endX + 8} y={chartY(6.5)} fill="var(--color-risk-safe)" className="text-[10px] font-bold">Normal</text>
+            <text x={endX + 8} y={chartCritLabelY} fill="var(--color-risk-critical)" className="text-[10px] font-bold">
+              Critical {fmt(criticalM, 0)} m
+            </text>
+            <text x={endX + 8} y={chartAlarmLabelY} fill="var(--color-risk-danger)" className="text-[10px] font-bold">
+              Alarm {fmt(alarmM, 1)} m
+            </text>
+            <text x={endX + 8} y={chartAlertLabelY} fill="var(--color-risk-watch)" className="text-[10px] font-bold">
+              Alert {fmt(alertM, 1)} m
+            </text>
+            <text x={endX + 8} y={chartNormalLabelY} fill="var(--color-risk-safe)" className="text-[10px] font-bold">
+              Normal
+            </text>
 
             <line
               x1={nowX}
@@ -805,7 +872,7 @@ function BuntunVisualSection({
             <text x="16" y="34" className="fill-foreground text-[11px] font-extrabold">
               {view.triggerStageM !== null
                 ? `Trigger ${fmt(refTriggerM, 1)} m at Buntun`
-                : `Flood stage ${fmt(refTriggerM, 1)} m ref`}
+                : `Alert stage ${fmt(refTriggerM, 1)} m ref`}
             </text>
 
             {/* Dashed Street Trigger Reference Line Across Channel */}

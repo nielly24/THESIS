@@ -19,13 +19,13 @@ describe("weighted threat index", () => {
     expect(b.total).toBe(15);
   });
 
-  it("NOAH CRITICAL contributes 15, WARNING 7.5, NORMAL 0", () => {
+  it("PAGASA flood advisory CRITICAL contributes 15, WARNING 7.5, NORMAL 0", () => {
     expect(computeThreatIndex({ rainMaxPct: 0, noah: "CRITICAL", pagasaSignal: 0, depthM: 0 }).noah).toBe(15);
     expect(computeThreatIndex({ rainMaxPct: 0, noah: "WARNING", pagasaSignal: 0, depthM: 0 }).noah).toBe(7.5);
     expect(computeThreatIndex({ rainMaxPct: 0, noah: "NORMAL", pagasaSignal: 0, depthM: 0 }).noah).toBe(0);
   });
 
-  it("PAGASA signals score 5 / 10 / 15, no signal scores 0", () => {
+  it("PAGASA typhoon signals score 5 / 10 / 15, no signal scores 0", () => {
     expect(pagasaScore(1)).toBe(5);
     expect(pagasaScore(2)).toBe(10);
     expect(pagasaScore(3)).toBe(15);
@@ -36,12 +36,23 @@ describe("weighted threat index", () => {
   it("hardware depth of 1.0 m contributes 20 of 40 points", () => {
     const b = computeThreatIndex({ rainMaxPct: 0, noah: "NORMAL", pagasaSignal: 0, depthM: 1.0 });
     expect(b.hardware).toBe(20);
-    expect(b.total).toBe(20);
+    expect(b.total).toBe(100);
+    expect(b.overrideReason).not.toBeNull();
   });
 
   it("hardware score caps at 40 even past 2.0 m", () => {
     expect(hardwareScore(2.0)).toBe(40);
     expect(hardwareScore(2.5)).toBe(40);
+  });
+
+  it("hardware override enforces HIGH floor at >= 30 cm and CRITICAL at >= 50 cm", () => {
+    const high = computeThreatIndex({ rainMaxPct: 0, noah: "NORMAL", pagasaSignal: 0, depthM: 0.35 });
+    expect(high.total).toBeGreaterThanOrEqual(71);
+    expect(high.overrideReason).not.toBeNull();
+
+    const crit = computeThreatIndex({ rainMaxPct: 0, noah: "NORMAL", pagasaSignal: 0, depthM: 0.5 });
+    expect(crit.total).toBe(100);
+    expect(crit.overrideReason).not.toBeNull();
   });
 
   it("all sources maxed reach exactly 100", () => {
@@ -51,9 +62,10 @@ describe("weighted threat index", () => {
     expect(threatBand(100).flash).toBe(true);
   });
 
-  it("siren threshold case: rain 100 + NOAH critical + 2.0 m sensor = 85", () => {
-    const b = computeThreatIndex({ rainMaxPct: 100, noah: "CRITICAL", pagasaSignal: 0, depthM: 2.0 });
-    expect(b.total).toBe(85);
+  it("weighted score without sensor override: rain 100 + PAGASA advisory critical + Signal 3 = 60", () => {
+    const b = computeThreatIndex({ rainMaxPct: 100, noah: "CRITICAL", pagasaSignal: 3, depthM: 0 });
+    expect(b.total).toBe(60);
+    expect(b.overrideReason).toBeNull();
   });
 
   it("bands split at 30 and 70", () => {
@@ -64,7 +76,7 @@ describe("weighted threat index", () => {
   });
 });
 
-describe("noahStatusFromText — advisory keyword tiers", () => {
+describe("PAGASA flood advisory keyword tiers", () => {
   it("active flooding or critical water levels are CRITICAL", () => {
     expect(noahStatusFromText("Severe flooding being experienced in Cagayan. Residents advised to evacuate.")).toBe("CRITICAL");
     expect(noahStatusFromText("Water may reach critical level near the spillway")).toBe("CRITICAL");
@@ -79,7 +91,7 @@ describe("noahStatusFromText — advisory keyword tiers", () => {
   });
 });
 
-describe("noahStatusFromAdvisory — subtype floor + text upgrade", () => {
+describe("PAGASA flood advisory subtype floor + text upgrade", () => {
   it("Extreme subtype is CRITICAL even with bland body text", () => {
     expect(noahStatusFromAdvisory("General Flood Advisory (Extreme)", "Rain over Cagayan.")).toBe("CRITICAL");
   });
@@ -101,7 +113,7 @@ describe("noahStatusFromAdvisory — subtype floor + text upgrade", () => {
   });
 });
 
-describe("noahStatusForRegion — area filtering and worst-case", () => {
+describe("PAGASA flood advisory region filtering and worst-case", () => {
   it("ignores advisories not mentioning Cagayan or Region II", () => {
     const r = noahStatusForRegion([{ subtype: "General Flood Advisory (Extreme)", headline: "Isabela flooding", message: "Flooding in Isabela." }]);
     expect(r.status).toBe("NORMAL");
@@ -123,7 +135,7 @@ describe("noahStatusForRegion — area filtering and worst-case", () => {
   });
 });
 
-describe("cagayanSignal — PAGASA bulletin area matching", () => {
+describe("cagayanSignal — PAGASA typhoon bulletin area matching", () => {
   const noSignals: PagasaSignals = { "1": null, "2": null, "3": null, "4": null, "5": null };
 
   it("whole-province coverage (part=false) counts", () => {

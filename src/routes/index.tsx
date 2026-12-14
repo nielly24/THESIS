@@ -8,7 +8,7 @@ import { useNodeStatuses } from "@/hooks/useNodeStatuses";
 import { hasRealTelemetry } from "@/lib/api";
 import { getBuntunStatus } from "@/lib/buntun.functions";
 import type { FloodOutlook1to2Days } from "@/lib/buntunForecast";
-import { getNoahStatus } from "@/lib/noah.functions";
+import { getPagasaFloodAdvisory } from "@/lib/pagasaAdvisory.functions";
 import { getPagasaSignal } from "@/lib/pagasa.functions";
 import { riskColor, riskLabel } from "@/lib/risk";
 import {
@@ -22,7 +22,7 @@ import {
   type NoahStatus,
   type ThreatBreakdown,
 } from "@/lib/threat";
-import type { RiskLevel } from "@/lib/types";
+import type { RiskLevel, TelemetryPoint } from "@/lib/types";
 import { getUpstreamFloodOutlook } from "@/lib/upstreamRain.functions";
 
 const FloodMap = lazy(() =>
@@ -46,15 +46,34 @@ function fmtNum(val: unknown, digits = 1, fallback = "—"): string {
 }
 
 function computeRiseRateCmPerMin(
-  logs: Array<{ water_depth_cm?: number | null; recorded_at?: string | null }>,
+  logs: Array<
+    Partial<TelemetryPoint> & {
+      water_depth_cm?: number | null;
+      recorded_at?: string | null;
+    }
+  >,
 ): number {
   if (!logs || logs.length < 2) return 0;
 
   const valid = logs
-    .map((l) => ({
-      depthCm: typeof l.water_depth_cm === "number" ? l.water_depth_cm : null,
-      ms: l.recorded_at ? Date.parse(l.recorded_at) : Number.NaN,
-    }))
+    .map((l) => {
+      const depth =
+        typeof l.waterLevelCm === "number"
+          ? l.waterLevelCm
+          : typeof l.water_depth_cm === "number"
+            ? l.water_depth_cm
+            : null;
+      const rawTs =
+        typeof l.timestamp === "string"
+          ? l.timestamp
+          : typeof l.recorded_at === "string"
+            ? l.recorded_at
+            : null;
+      return {
+        depthCm: depth,
+        ms: rawTs ? Date.parse(rawTs) : Number.NaN,
+      };
+    })
     .filter(
       (item): item is { depthCm: number; ms: number } =>
         item.depthCm !== null && !Number.isNaN(item.ms),
@@ -101,7 +120,7 @@ function formatBarangayScope(
 
 function DashboardPage() {
   const getBuntunFn = useServerFn(getBuntunStatus);
-  const getNoahFn = useServerFn(getNoahStatus);
+  const getPagasaAdvisoryFn = useServerFn(getPagasaFloodAdvisory);
   const getPagasaFn = useServerFn(getPagasaSignal);
   const getUpstreamOutlookFn = useServerFn(getUpstreamFloodOutlook);
   const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
@@ -116,7 +135,7 @@ function DashboardPage() {
 
   const [buntunCurrentM, setBuntunCurrentM] = useState<number | undefined>(undefined);
   const [rainMaxPct, setRainMaxPct] = useState<number>(0);
-  const [noahStatus, setNoahStatus] = useState<NoahStatus>("NORMAL");
+  const [pagasaAdvisoryStatus, setPagasaAdvisoryStatus] = useState<NoahStatus>("NORMAL");
   const [pagasaSignal, setPagasaSignal] = useState<number>(0);
 
   useEffect(() => {
@@ -138,7 +157,7 @@ function DashboardPage() {
 
     const breakdown = computeThreatIndex({
       rainMaxPct,
-      noah: noahStatus,
+      noah: pagasaAdvisoryStatus,
       pagasaSignal,
       depthM: currentCm / 100,
       riseRateCmPerMin,
@@ -179,10 +198,10 @@ function DashboardPage() {
 
     async function syncSpatial() {
       try {
-        const [buntun, rain, noahLive, pagasaLive, upstreamOutlook] = await Promise.all([
+        const [buntun, rain, advisoryLive, pagasaLive, upstreamOutlook] = await Promise.all([
           getBuntunFn().catch(() => null),
           fetchOpenMeteoRain().catch(() => null),
-          getNoahFn().catch(() => null),
+          getPagasaAdvisoryFn().catch(() => null),
           getPagasaFn().catch(() => null),
           getUpstreamOutlookFn().catch(() => null),
         ]);
@@ -197,29 +216,38 @@ function DashboardPage() {
           typeof rain?.maxNext3 === "number" && Number.isFinite(rain.maxNext3)
             ? rain.maxNext3
             : 0;
-        const currentNoah: NoahStatus = noahLive?.ok ? noahLive.status : "NORMAL";
+        const currentAdvisory: NoahStatus = advisoryLive?.ok ? advisoryLive.status : "NORMAL";
         const currentSignal = pagasaLive?.ok ? pagasaLive.signal : 0;
 
         setBuntunCurrentM(currentRiverM);
         setRainMaxPct(currentRainPct);
-        setNoahStatus(currentNoah);
+        setPagasaAdvisoryStatus(currentAdvisory);
         setPagasaSignal(currentSignal);
         if (upstreamOutlook) setOutlook1to2d(upstreamOutlook);
 
         const entries = await Promise.all(
           calibratedStatuses.map(async (s) => {
+            const safeLat =
+              typeof s.node.latitude === "number" && Number.isFinite(s.node.latitude)
+                ? s.node.latitude
+                : Number(s.node.latitude) || 17.6322;
+            const safeLon =
+              typeof s.node.longitude === "number" && Number.isFinite(s.node.longitude)
+                ? s.node.longitude
+                : Number(s.node.longitude) || 121.7165;
+
             const res = await evaluateSpatialFn({
               data: {
                 nodeId: s.node.node_id,
                 nodeName: s.node.location_name,
-                nodeLat: s.node.latitude,
-                nodeLon: s.node.longitude,
+                nodeLat: safeLat,
+                nodeLon: safeLon,
                 buntunCurrentM: currentRiverM,
                 buntunObservedAt: buntun?.observedAt,
                 upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
                 upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
                 localRainMax3Pct: currentRainPct,
-                noahStatus: currentNoah,
+                noahStatus: currentAdvisory,
                 pagasaSignal: currentSignal,
                 localSensorDepthM: s.waterLevelCm / 100,
                 outlook1to2d: upstreamOutlook,
@@ -269,7 +297,7 @@ function DashboardPage() {
   }, [
     nodeIdsKey,
     getBuntunFn,
-    getNoahFn,
+    getPagasaAdvisoryFn,
     getPagasaFn,
     getUpstreamOutlookFn,
     evaluateSpatialFn,
