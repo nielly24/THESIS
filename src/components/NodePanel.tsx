@@ -17,6 +17,15 @@ interface Props {
   onClose: () => void;
 }
 
+function numOrNull(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function fmtNum(val: unknown, digits = 2, fallback = "—"): string {
+  const n = numOrNull(val);
+  return n !== null ? n.toFixed(digits) : fallback;
+}
+
 export function NodePanel({ status, telemetry, onClose }: Props) {
   const getBuntunFn = useServerFn(getBuntunStatus);
   const evaluateSpatialFn = useServerFn(evaluateStreetNodeSpatial);
@@ -25,14 +34,15 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
 
   // True only when real hardware telemetry exists in Supabase
   const hasLiveSensor = hasRealTelemetry(status.node.node_id);
-  const baselineCm = status.node.baseline_depth_cm;
-  const currentLevelCm = hasLiveSensor ? status.waterLevelCm : 0;
+  const baselineCm = numOrNull(status.node.baseline_depth_cm) ?? 250;
+  const rawWaterCm = numOrNull(status.waterLevelCm) ?? 0;
+  const currentLevelCm = hasLiveSensor ? rawWaterCm : 0;
   const currentLevelM = currentLevelCm / 100;
 
   useEffect(() => {
     let cancelled = false;
 
-    async function computeElevationForecast() {
+    async function computeTriggerForecast() {
       try {
         const [buntun, rain] = await Promise.all([
           getBuntunFn(),
@@ -45,6 +55,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
             nodeLat: status.node.latitude,
             nodeLon: status.node.longitude,
             buntunCurrentM: buntun?.currentLevelM ?? 3.8,
+            buntunObservedAt: buntun?.observedAt,
             upstreamBasinRainMm6h: buntun?.upstreamBasinRainMm6h ?? 0,
             upstreamBasinRainMaxPct: buntun?.upstreamBasinRainMaxPct ?? 0,
             localRainMax3Pct: rain?.maxNext3 ?? 0,
@@ -59,7 +70,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
       }
     }
 
-    computeElevationForecast();
+    computeTriggerForecast();
     return () => {
       cancelled = true;
     };
@@ -73,7 +84,16 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
     evaluateSpatialFn,
   ]);
 
-  // Recalibrate +6h forecast curve using Buntun elevation delta
+  const rawSpatial = spatial as unknown as Record<string, unknown> | null;
+  const marginM = spatial
+    ? (numOrNull(spatial.marginM) ?? numOrNull(rawSpatial?.deltaHM))
+    : null;
+  const triggerStageM = spatial
+    ? (numOrNull(spatial.trigger?.triggerStageM) ?? numOrNull(rawSpatial?.eStreetNodeM))
+    : null;
+  const observationCount = numOrNull(spatial?.trigger?.observationCount) ?? 0;
+
+  // Recalibrate +6h forecast curve using Buntun trigger margin
   const calibrated = useMemo(() => {
     if (!spatial) {
       return {
@@ -92,7 +112,7 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
       };
     }
 
-    const riverOvertopM = spatial.deltaHM < 0 ? Math.abs(spatial.deltaHM) : 0;
+    const riverOvertopM = marginM !== null && marginM < 0 ? Math.abs(marginM) : 0;
     const localPondingM =
       riverOvertopM > 0 ? 0 : spatial.streetRiskLevel === "WARNING" ? 0.12 : 0;
 
@@ -140,10 +160,11 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           : "safe";
 
     return { forecasts: adjustedForecasts, peakM, forecastRisk };
-  }, [spatial, status, baselineCm, currentLevelCm, currentLevelM]);
+  }, [spatial, marginM, status, baselineCm, currentLevelCm, currentLevelM]);
 
   const deltaM = Number((calibrated.peakM - currentLevelM).toFixed(2));
   const currentRisk: RiskLevel = hasLiveSensor ? status.risk : "safe";
+  const batteryVolts = numOrNull(status.latest?.battery_voltage);
 
   const effectiveTelemetry: TelemetryPoint[] = hasLiveSensor
     ? telemetry
@@ -179,24 +200,34 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
             {status.node.location_name}
           </h2>
           <div className="mt-0.5 font-mono text-[11px] text-muted-foreground sm:text-xs">
-            {status.node.latitude.toFixed(4)}, {status.node.longitude.toFixed(4)}
+            {fmtNum(status.node.latitude, 4)}, {fmtNum(status.node.longitude, 4)}
           </div>
           {spatial && (
             <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-panel-elevated px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              <span>Road {spatial.eStreetNodeM.toFixed(1)}m high</span>
-              <span>·</span>
-              <span
-                style={{
-                  color:
-                    spatial.deltaHM <= 0
-                      ? "var(--color-risk-critical)"
-                      : "var(--color-risk-safe)",
-                }}
-              >
-                {spatial.deltaHM >= 0
-                  ? `+${spatial.deltaHM.toFixed(2)}m above river`
-                  : `${Math.abs(spatial.deltaHM).toFixed(2)}m below river`}
-              </span>
+              {triggerStageM !== null && marginM !== null ? (
+                <>
+                  <span>
+                    Trigger {fmtNum(triggerStageM, 1)}m ({observationCount} obs)
+                  </span>
+                  <span>·</span>
+                  <span
+                    style={{
+                      color:
+                        marginM <= 0
+                          ? "var(--color-risk-critical)"
+                          : marginM <= 0.5
+                            ? "var(--color-risk-warn)"
+                            : "var(--color-risk-safe)",
+                    }}
+                  >
+                    {marginM >= 0
+                      ? `${fmtNum(marginM, 2)}m below trigger`
+                      : `${fmtNum(Math.abs(marginM), 2)}m over trigger`}
+                  </span>
+                </>
+              ) : (
+                <span>Unanchored · 0 historical flood obs</span>
+              )}
             </div>
           )}
         </div>
@@ -216,14 +247,14 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
         <div className="grid grid-cols-2 gap-2.5 p-3.5 sm:gap-3 sm:p-5">
           <Stat
             label="Now"
-            value={`${currentLevelM.toFixed(2)} m`}
+            value={`${fmtNum(currentLevelM, 2)} m`}
             sub={hasLiveSensor ? riskLabel[currentRisk] : "Safe · Dry road"}
             color={riskColor[currentRisk]}
           />
           <Stat
             label="Peak +6h"
-            value={`${calibrated.peakM.toFixed(2)} m`}
-            sub={`${deltaM >= 0 ? "+" : ""}${deltaM.toFixed(2)} m${deltaM === 0 ? " · Stable" : ""}`}
+            value={`${fmtNum(calibrated.peakM, 2)} m`}
+            sub={`${deltaM >= 0 ? "+" : ""}${fmtNum(deltaM, 2)} m${deltaM === 0 ? " · Stable" : ""}`}
             color={
               deltaM <= 0 && calibrated.forecastRisk !== "critical"
                 ? "var(--color-risk-safe)"
@@ -248,7 +279,8 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
           <h3 className="text-sm font-medium">Hourly forecast</h3>
           <div className="panel-elevated divide-y divide-border">
             {calibrated.forecasts.map((f) => {
-              const levelM = Math.max(0, (baselineCm - f.predicted_water_distance_cm) / 100);
+              const predDist = numOrNull(f.predicted_water_distance_cm) ?? baselineCm;
+              const levelM = Math.max(0, (baselineCm - predDist) / 100);
               const t = new Date(f.target_forecast_timestamp);
               const hoursAhead = Math.round(
                 (t.getTime() - Date.now()) / (60 * 60_000),
@@ -267,9 +299,9 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5 sm:gap-3">
-                    <span className="font-mono text-sm">{levelM.toFixed(2)} m</span>
+                    <span className="font-mono text-sm">{fmtNum(levelM, 2)} m</span>
                     <span className="font-mono text-[10px] text-muted-foreground">
-                      {f.confidence_percentage}% conf
+                      {f.confidence_percentage ?? 0}% conf
                     </span>
                   </div>
                 </div>
@@ -281,16 +313,16 @@ export function NodePanel({ status, telemetry, onClose }: Props) {
 
       <footer className="mt-auto flex shrink-0 items-center justify-between gap-3 border-t border-border p-3.5 sm:p-4">
         <div className="flex items-center gap-2.5 sm:gap-3">
-          <BatteryIcon voltage={status.latest?.battery_voltage ?? 0} />
+          <BatteryIcon voltage={batteryVolts ?? 0} />
           <div className="font-mono text-xs">
             <div className="text-foreground">
-              {status.latest?.battery_voltage ? `${status.latest.battery_voltage.toFixed(2)} V` : "Standby"}
+              {batteryVolts !== null && batteryVolts > 0 ? `${fmtNum(batteryVolts, 2)} V` : "Standby"}
             </div>
             <div className="text-[10px] text-muted-foreground">Node battery</div>
           </div>
         </div>
         <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Sensor height {(baselineCm / 100).toFixed(2)} m
+          Sensor height {fmtNum(baselineCm / 100, 2)} m
         </div>
       </footer>
     </aside>

@@ -7,7 +7,7 @@ import {
   Tooltip,
   useMap,
 } from "react-leaflet";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import type { NodeStatus } from "@/lib/types";
 import { riskColor, riskLabel, riskRadiusM } from "@/lib/risk";
 
@@ -17,29 +17,59 @@ interface Props {
   onSelect: (nodeId: string) => void;
 }
 
+function isValidCoord(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === "number" &&
+    Number.isFinite(lat) &&
+    typeof lng === "number" &&
+    Number.isFinite(lng)
+  );
+}
+
+function fmtCm(val: unknown): string {
+  return typeof val === "number" && Number.isFinite(val) ? val.toFixed(1) : "0.0";
+}
+
+function MapAnimationCleanup() {
+  const map = useMap();
+  useEffect(() => {
+    return () => {
+      map.stop();
+    };
+  }, [map]);
+  return null;
+}
+
 function FitBounds({ statuses }: { statuses: NodeStatus[] }) {
   const map = useMap();
-  const signature = statuses
+  const valid = statuses.filter((s) =>
+    isValidCoord(s.node.latitude, s.node.longitude),
+  );
+  const signature = valid
     .map((s) => `${s.node.node_id}:${s.node.latitude},${s.node.longitude}`)
     .sort()
     .join("|");
   const lastSignature = useRef<string | null>(null);
 
   useEffect(() => {
-    if (statuses.length === 0) return;
+    if (valid.length === 0) return;
     if (lastSignature.current === signature) return;
     lastSignature.current = signature;
-    const lats = statuses.map((s) => s.node.latitude);
-    const lngs = statuses.map((s) => s.node.longitude);
+
+    const lats = valid.map((s) => s.node.latitude);
+    const lngs = valid.map((s) => s.node.longitude);
+
+    map.stop();
     map.fitBounds(
       [
         [Math.min(...lats), Math.min(...lngs)],
         [Math.max(...lats), Math.max(...lngs)],
       ],
-      { padding: [60, 60], maxZoom: 15 },
+      { padding: [60, 60], maxZoom: 15, animate: false },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, map]);
+
   return null;
 }
 
@@ -51,29 +81,52 @@ function PanToSelected({
   selectedId: string | null;
 }) {
   const map = useMap();
+  const lastPannedRef = useRef<string | null>(null);
+
+  const target = selectedId
+    ? statuses.find((s) => s.node.node_id === selectedId)
+    : undefined;
+  const targetLat = target?.node.latitude;
+  const targetLng = target?.node.longitude;
 
   useEffect(() => {
-    if (!selectedId) return;
-    const target = statuses.find((s) => s.node.node_id === selectedId);
-    if (!target) return;
+    if (!selectedId || !isValidCoord(targetLat, targetLng)) {
+      lastPannedRef.current = null;
+      return;
+    }
 
-    map.flyTo([target.node.latitude, target.node.longitude], Math.max(map.getZoom(), 15), {
+    const panKey = `${selectedId}:${targetLat},${targetLng}`;
+    if (lastPannedRef.current === panKey) return;
+    lastPannedRef.current = panKey;
+
+    map.stop();
+    map.flyTo([targetLat, targetLng], Math.max(map.getZoom(), 15), {
       duration: 0.45,
     });
-  }, [selectedId, statuses, map]);
+
+    return () => {
+      map.stop();
+    };
+  }, [selectedId, targetLat, targetLng, map]);
 
   return null;
 }
 
 export function FloodMap({ statuses, selectedId, onSelect }: Props) {
-  const center: [number, number] = statuses.length
-    ? [statuses[0].node.latitude, statuses[0].node.longitude]
-    : [17.6525, 121.7206];
+  const validStatuses = statuses.filter((s) =>
+    isValidCoord(s.node.latitude, s.node.longitude),
+  );
+
+  const center: [number, number] =
+    validStatuses.length > 0
+      ? [validStatuses[0].node.latitude, validStatuses[0].node.longitude]
+      : [17.6525, 121.7206];
 
   return (
     <MapContainer
       center={center}
       zoom={14}
+      zoomAnimation={false}
       className="h-full w-full rounded-lg"
       zoomControl={true}
       attributionControl={true}
@@ -82,14 +135,15 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         attribution="&copy; OpenStreetMap"
       />
-      <FitBounds statuses={statuses} />
-      <PanToSelected statuses={statuses} selectedId={selectedId} />
+      <MapAnimationCleanup />
+      <FitBounds statuses={validStatuses} />
+      <PanToSelected statuses={validStatuses} selectedId={selectedId} />
 
       {/* 1. Background forecast radius rings — non-interactive so they never block pin taps */}
       <Pane name="forecast-rings" style={{ zIndex: 410, pointerEvents: "none" }}>
-        {statuses.map((s) => {
-          const forecastColor = riskColor[s.forecastRisk];
-          const forecastRadius = riskRadiusM[s.forecastRisk];
+        {validStatuses.map((s) => {
+          const forecastColor = riskColor[s.forecastRisk] ?? riskColor.safe;
+          const forecastRadius = riskRadiusM[s.forecastRisk] ?? 80;
           return (
             <Circle
               key={`ring-${s.node.node_id}`}
@@ -110,11 +164,11 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
 
       {/* 2. Foreground node pins — always rendered above all radius rings */}
       <Pane name="node-pins" style={{ zIndex: 620 }}>
-        {statuses.map((s) => {
-          const nowColor = riskColor[s.risk];
+        {validStatuses.map((s) => {
+          const nowColor = riskColor[s.risk] ?? riskColor.safe;
           const isSelected = s.node.node_id === selectedId;
           return (
-            <span key={`pin-${s.node.node_id}`}>
+            <Fragment key={`pin-${s.node.node_id}`}>
               {/* Wide invisible tap target (22px radius) for effortless mobile thumb clicks */}
               <CircleMarker
                 center={[s.node.latitude, s.node.longitude]}
@@ -143,12 +197,12 @@ export function FloodMap({ statuses, selectedId, onSelect }: Props) {
                   <div className="font-sans text-xs">
                     <div className="font-semibold">{s.node.location_name}</div>
                     <div className="text-muted-foreground">
-                      {s.waterLevelCm.toFixed(1)} cm · {riskLabel[s.risk]}
+                      {fmtCm(s.waterLevelCm)} cm · {riskLabel[s.risk] ?? "Safe"}
                     </div>
                   </div>
                 </Tooltip>
               </CircleMarker>
-            </span>
+            </Fragment>
           );
         })}
       </Pane>
