@@ -13,6 +13,13 @@ export interface PagasaAdvisoryResult {
   source?: "panahon-cap" | "pagasa-bulletin" | "baseline";
 }
 
+interface ParsedAdvisory {
+  status: PagasaAdvisoryStatus;
+  advisoryLabel: string;
+  bulletinTitle: string | null;
+  basinNote: string;
+}
+
 let cache: { at: number; result: PagasaAdvisoryResult } | null = null;
 const CACHE_TTL_MS = 5 * 60_000;
 
@@ -54,12 +61,7 @@ interface CapAlertItem {
   expires?: string;
 }
 
-function classifyCapAlerts(alerts: CapAlertItem[]): {
-  status: PagasaAdvisoryStatus;
-  advisoryLabel: string;
-  bulletinTitle: string | null;
-  basinNote: string;
-} | null {
+function classifyCapAlerts(alerts: CapAlertItem[]): ParsedAdvisory | null {
   const now = Date.now();
 
   const matching = alerts.filter((a) => {
@@ -113,7 +115,6 @@ function classifyCapAlerts(alerts: CapAlertItem[]): {
 
 async function fetchPanahonCapFeed(): Promise<PagasaAdvisoryResult | null> {
   try {
-    // 1. Handshake with panahon.gov.ph to obtain session cookie & CSRF token
     const homeRes = await fetch("https://panahon.gov.ph/", {
       headers: {
         "User-Agent": "HydroCast-BSCpE-Thesis/1.0",
@@ -143,7 +144,6 @@ async function fetchPanahonCapFeed(): Promise<PagasaAdvisoryResult | null> {
     if (cookieHeader) headers.Cookie = cookieHeader;
     if (csrfMatch?.[1]) headers["X-CSRF-TOKEN"] = csrfMatch[1];
 
-    // 2. Query PANaHON CAP endpoints
     const capEndpoints = [
       "https://panahon.gov.ph/api/v1/cap/alerts",
       "https://panahon.gov.ph/cap/alerts.json",
@@ -157,14 +157,26 @@ async function fetchPanahonCapFeed(): Promise<PagasaAdvisoryResult | null> {
       if (!capRes.ok) continue;
 
       const payload: unknown = await capRes.json().catch(() => null);
-      const rawList: unknown[] = Array.isArray(payload)
+      const isArrayPayload = Array.isArray(payload);
+      const objPayload =
+        payload && typeof payload === "object"
+          ? (payload as { alerts?: unknown; data?: unknown; features?: unknown })
+          : null;
+
+      const rawList: unknown[] | null = isArrayPayload
         ? payload
-        : payload && typeof payload === "object"
-          ? ((payload as { alerts?: unknown[]; data?: unknown[]; features?: unknown[] }).alerts ??
-            (payload as { data?: unknown[] }).data ??
-            (payload as { features?: unknown[] }).features ??
-            [])
-          : [];
+        : Array.isArray(objPayload?.alerts)
+          ? objPayload.alerts
+          : Array.isArray(objPayload?.data)
+            ? objPayload.data
+            : Array.isArray(objPayload?.features)
+              ? objPayload.features
+              : null;
+
+      // Only treat the response as authoritative when it actually parses into a recognized array
+      if (!rawList) {
+        continue;
+      }
 
       const alerts: CapAlertItem[] = rawList.map((item) => {
         const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
@@ -203,7 +215,6 @@ async function fetchPanahonCapFeed(): Promise<PagasaAdvisoryResult | null> {
         };
       }
 
-      // Endpoint responded validly with zero active alerts for Cagayan
       return {
         ok: true,
         status: "NORMAL",
@@ -225,12 +236,46 @@ async function fetchPanahonCapFeed(): Promise<PagasaAdvisoryResult | null> {
 /* Fallback: PAGASA Bulletin & Basin HTML Scraper                      */
 /* ------------------------------------------------------------------ */
 
-function parseCagayanAdvisory(plainText: string): {
-  status: PagasaAdvisoryStatus;
-  advisoryLabel: string;
-  bulletinTitle: string | null;
-  basinNote: string;
-} | null {
+function parseCagayanBasinRowFromHtml(html: string): ParsedAdvisory | null {
+  const rows = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)];
+
+  for (const rowMatch of rows) {
+    const cells = [...rowMatch[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((m) =>
+      m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+    );
+
+    if (cells.length < 2) continue;
+
+    const basinCell = cells[0];
+    if (!/\bcagayan\b/i.test(basinCell) || /cagayan\s+de\s+oro/i.test(basinCell)) {
+      continue;
+    }
+
+    const statusCell = cells.slice(1).join(" ").trim();
+    if (!statusCell) continue;
+
+    if (/^non-flood\s*watch$/i.test(statusCell) || /^no\s*flood\s*watch$/i.test(statusCell)) {
+      return {
+        status: "NORMAL",
+        advisoryLabel: "Non-Flood Watch",
+        bulletinTitle: null,
+        basinNote: `Cagayan basin row status: ${statusCell}.`,
+      };
+    }
+
+    const isCritical = /critical|red|severe|evacuat|major/i.test(statusCell);
+    return {
+      status: isCritical ? "CRITICAL" : "WARNING",
+      advisoryLabel: isCritical ? "PAGASA Severe Flood Warning" : "PAGASA Flood Advisory",
+      bulletinTitle: `Cagayan River Basin — ${statusCell}`,
+      basinNote: `Active Cagayan basin status: ${statusCell}.`,
+    };
+  }
+
+  return null;
+}
+
+function parseCagayanAdvisory(plainText: string): ParsedAdvisory | null {
   const titleMatch =
     /(General Flood Advisory\s*(?:No\.?\s*\d+)?(?:\s*\(Final\))?|Cagayan River Basin Flood Bulletin\s*(?:No\.?\s*\d+)?)/i.exec(
       plainText,
@@ -240,19 +285,36 @@ function parseCagayanAdvisory(plainText: string): {
   const regionMatch = TARGET_REGION_RE.exec(plainText);
   if (!regionMatch) return null;
 
-  if (bulletinTitle && /\(Final\)/i.test(bulletinTitle)) {
-    return {
-      status: "NORMAL",
-      advisoryLabel: "Non-Flood Watch",
-      bulletinTitle,
-      basinNote: `${bulletinTitle} issued for Region II (Cagayan Valley) — flood watch lifted.`,
-    };
-  }
-
   const localWindow = plainText.slice(
     Math.max(0, regionMatch.index - 120),
     regionMatch.index + 320,
   );
+
+  // Treat Non-Flood Watch or Final bulletins as NORMAL
+  if (
+    /non-flood\s*watch|no\s*flood\s*watch/i.test(localWindow) ||
+    (bulletinTitle && /\(Final\)/i.test(bulletinTitle))
+  ) {
+    return {
+      status: "NORMAL",
+      advisoryLabel: "Non-Flood Watch",
+      bulletinTitle,
+      basinNote:
+        bulletinTitle && /\(Final\)/i.test(bulletinTitle)
+          ? `${bulletinTitle} issued for Region II (Cagayan Valley) — flood watch lifted.`
+          : "Cagayan / Region II is currently on Non-Flood Watch.",
+    };
+  }
+
+  // Require an explicit flood advisory or flood bulletin match before flagging WARNING/CRITICAL
+  if (!bulletinTitle && !/general\s*flood\s*advisory|flood\s*bulletin/i.test(localWindow)) {
+    return {
+      status: "NORMAL",
+      advisoryLabel: "Non-Flood Watch",
+      bulletinTitle: null,
+      basinNote: "No active PAGASA General Flood Advisory for Region II (Cagayan Valley).",
+    };
+  }
 
   if (/critical|red\s+warning|severe\s+flooding|evacuat/i.test(localWindow)) {
     return {
@@ -274,6 +336,7 @@ function parseCagayanAdvisory(plainText: string): {
 async function fetchPagasaBulletinFallback(): Promise<PagasaAdvisoryResult | null> {
   const candidateUrls = [
     "https://bagong.pagasa.dost.gov.ph/flood",
+    "https://pagasa.dost.gov.ph/flood",
     "https://bagong.pagasa.dost.gov.ph/flood-and-landslide/cagayan-river-basin",
   ];
 
@@ -295,6 +358,19 @@ async function fetchPagasaBulletinFallback(): Promise<PagasaAdvisoryResult | nul
   for (const url of candidateUrls) {
     const html = await fetchHtml(url);
     if (!html) continue;
+
+    const rowParsed = parseCagayanBasinRowFromHtml(html);
+    if (rowParsed) {
+      return {
+        ok: true,
+        status: rowParsed.status,
+        advisoryLabel: rowParsed.advisoryLabel,
+        bulletinTitle: rowParsed.bulletinTitle,
+        basinNote: rowParsed.basinNote,
+        fetchedAt: new Date().toISOString(),
+        source: "pagasa-bulletin",
+      };
+    }
 
     const plainText = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     const parsed = parseCagayanAdvisory(plainText);
